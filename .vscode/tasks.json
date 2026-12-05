@@ -1,0 +1,49 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "build C++ Program && Run C++ Program",
+            "type": "shell",
+            "command": "cmd",
+            "args": [
+                "/c",
+                "set \"PATH=D:\\ProgramData\\Dev-Cpp\\MinGW32\\bin;%PATH%\" && timeout /t 1 /nobreak >nul && g++ -g \"\"\"${file}\"\"\" -o \"\"\"%TEMP%\\${fileBasenameNoExtension}.exe\"\"\" && start \"\" cmd /c chcp 65001 ^>nul ^& \"\"\"%TEMP%\\${fileBasenameNoExtension}.exe\"\"\" ^& echo.  ^& echo ---------------------------------------- ^& echo Process exited  with return value. ^& echo. ^& pause"
+            ],
+            "options": {
+                "cwd": "${fileDirname}"
+            },
+            "group": {
+                "kind": "build",
+                "isDefault": false
+            },
+            "presentation": {
+                "reveal": "silent"
+            },
+            "problemMatcher": [
+                "$gcc"
+            ]
+        },
+        {
+            "label": "build C++ Program",
+            "type": "shell",
+            "command": "cmd",
+            "args": [
+                "/c",
+                "set \"PATH=D:\\ProgramData\\Dev-Cpp\\MinGW32\\bin;%PATH%\" && timeout /t 1 /nobreak >nul && g++ -g \"\"\"${file}\"\"\" -o \"\"\"${fileDirname}\\${fileBasenameNoExtension}.exe\"\"\""
+            ],
+            "options": {
+                "cwd": "${fileDirname}"
+            },
+            "group": {
+                "kind": "build",
+                "isDefault": false
+            },
+            "presentation": {
+                "reveal": "silent"
+            },
+            "problemMatcher": [
+                "$gcc"
+            ]
+        }
+    ]
+}
