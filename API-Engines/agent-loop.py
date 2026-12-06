@@ -1,0 +1,91 @@
+"""OpenAI 兼容那一票（OpenAI / Qwen / Kimi / DeepSeek / 豆包）共用的工具循环。
+
+为什么抽出来：这五家协议一模一样，工具循环要是各写一份，改一处就得改五遍，
+改漏一个那家的工具就永远是哑的。这里只做「发请求 → 有 tool_calls 就执行 →
+把结果塞回对话 → 再问」这一个循环，引擎文件只留 NAME / BASE_URL / MODEL。
+
+工具从 API-Engines/tools 里取，权限由设置页那份配置控制，
+模型看到的工具表 = 用户允许的那几个，不多不少。
+"""
+
+import importlib.util
+import json
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+_spec = importlib.util.spec_from_file_location("ae_tools_registry", HERE / "tools" / "registry.py")
+registry = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(registry)
+
+MAX_TURNS = 4  # 问几轮；工具调完还不收口就放弃，免得死循环烧钱
+
+
+def run(prompt, name, api_key, model, base_url, timeout=60, max_turns=MAX_TURNS):
+    """问一句（中间可以调工具），拿回最终那段文字。出错把原因当回答返回。"""
+    url = (base_url or "").rstrip("/") + "/chat/completions"
+    messages = [{"role": "user", "content": prompt}]
+    tools = registry.definitions()
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
+
+    for _ in range(max_turns):
+        body = {"model": model, "messages": messages, "stream": False}
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+        try:
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            return f"（{name} 返回 {e.code}：{e.read().decode('utf-8', 'replace')[:300]}）"
+        except Exception as e:
+            return f"（{name} 调用失败：{e}）"
+
+        try:
+            message = data["choices"][0]["message"]
+        except Exception:
+            return f"（{name} 回的东西看不懂：{str(data)[:300]}）"
+
+        calls = message.get("tool_calls") or []
+        if not calls:
+            return (message.get("content") or "").strip() or f"（{name} 没回正文）"
+
+        # 先把助手这轮的工具请求放进对话，再逐个执行、逐个回填结果
+        messages.append(
+            {
+                "role": "assistant",
+                "content": message.get("content") or "",
+                "tool_calls": [
+                    {
+                        "id": c.get("id", ""),
+                        "type": "function",
+                        "function": {
+                            "name": c["function"]["name"],
+                            "arguments": c["function"].get("arguments") or "{}",
+                        },
+                    }
+                    for c in calls
+                ],
+            }
+        )
+        for c in calls:
+            fn = c.get("function", {})
+            tool_name = fn.get("name", "")
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except Exception:
+                args = {}
+            result = registry.call(tool_name, args)
+            messages.append(
+                {"role": "tool", "tool_call_id": c.get("id", ""), "content": result}
+            )
+
+    return f"（{name} 连着调了 {max_turns} 轮工具还没给答案，先停下了）"

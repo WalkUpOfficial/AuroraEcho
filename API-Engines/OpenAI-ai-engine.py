@@ -1,0 +1,36 @@
+"""OpenAI 引擎。
+
+所有 OpenAI 兼容的服务（OpenAI 自己、Qwen、Kimi、DeepSeek、豆包……）走的都是
+同一套 /chat/completions，所以这几个文件长得几乎一样，只换 BASE_URL 和默认模型。
+工具调用循环抽在 agent-loop.py 里，五家共用一份，别各写一遍。
+"""
+
+import importlib.util
+import sys
+from pathlib import Path
+
+NAME = "OpenAI"
+BASE_URL = "https://api.openai.com/v1"
+MODEL = "gpt-4o-mini"  # 便宜、够用，想换在设置里填别的模型名
+
+_name = "ae_loop_openai"
+_spec = importlib.util.spec_from_file_location(
+    _name, Path(__file__).resolve().with_name("agent-loop.py")
+)
+_loop = importlib.util.module_from_spec(_spec)
+sys.modules[_name] = _loop
+_spec.loader.exec_module(_loop)
+
+
+def chat(prompt, api_key, model=None, base_url=None, timeout=60):
+    """问一句，拿回整段回答；中间模型要调工具就调，最多四轮。"""
+    return _loop.run(prompt, NAME, api_key, model or MODEL, base_url or BASE_URL, timeout)
+
+
+if __name__ == "__main__":
+    import sys as _sys
+
+    if len(_sys.argv) < 3:
+        print("用法: python OpenAI-ai-engine.py <api_key> <提问>")
+    else:
+        print(chat(_sys.argv[2], _sys.argv[1]))
