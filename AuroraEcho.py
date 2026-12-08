@@ -975,6 +975,7 @@ class LoadingThread(QThread):
                 menus={
                     "显示 AuroraEcho": lambda icon, item: window.tray_show.emit(),
                     "打开设置": lambda icon, item: window.tray_settings.emit(),
+                    "查看日志": lambda icon, item: window.tray_logs.emit(),
                 },
                 on_exit=window.tray_quit.emit,
                 left_button="Auto",
@@ -1010,6 +1011,7 @@ class AuroraEchoWindow(QWidget):
     # 托盘的回调在 pystray 的线程里跑，一律用信号递回主线程再动界面
     tray_show = pyqtSignal()
     tray_settings = pyqtSignal()
+    tray_logs = pyqtSignal()
     tray_quit = pyqtSignal()
     # 耳朵在监听线程里跑，同样只能通过信号回主线程
     voice_level = pyqtSignal(float)
@@ -1038,6 +1040,7 @@ class AuroraEchoWindow(QWidget):
 
         self.tray_show.connect(self._show_from_tray)
         self.tray_settings.connect(self._open_settings)
+        self.tray_logs.connect(self._open_logs)
         self.tray_quit.connect(self._quit)
         self.voice_level.connect(self._on_level)
         self.voice_woke.connect(self._on_woke)
@@ -1663,6 +1666,16 @@ class AuroraEchoWindow(QWidget):
         subprocess.Popen([str(exe if exe.exists() else sys.executable), str(SETTINGS_PATH)])
         print("[设置] 已打开", SETTINGS_PATH.name)
 
+    def _open_logs(self):
+        """日志在哪：logs 目录直接用资源管理器打开，省得用户翻目录。"""
+        target = APP_DIR / "logs"
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(target))
+            print("[日志] 已打开", target)
+        except Exception as exc:
+            print("[日志] 打不开目录：", exc)
+
     # ---------------- 系统托盘 ----------------
     def _write_tray_icon(self):
         """OnSystemTray 的 icon 参数只收图片路径，所以先落一张 PNG。"""
@@ -1938,6 +1951,12 @@ def purge_model_cache(window=None):
 
 
 def main() -> int:
+    # 先把日志接上：后面每一行 print 都会同时落进 logs/AuroraEcho-日期.log
+    try:
+        load_module(APP_DIR / "API-Engines" / "logbook.py", "ae_logbook").setup("AuroraEcho")
+    except Exception as exc:
+        print("[日志] 初始化失败：", exc)
+
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setFont(QFont("Microsoft YaHei UI", 10))

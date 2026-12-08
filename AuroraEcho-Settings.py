@@ -3039,6 +3039,12 @@ except Exception as _exc:  # 没这个文件、配置坏了，都不该拦住设
 
 
 def main():
+    # 设置窗也是独立进程，自己一份日志：logs/Settings-日期.log
+    try:
+        load_engine_module("API-Engines/logbook.py", "ae_logbook").setup("Settings")
+    except Exception as exc:
+        print("[日志] 初始化失败：", exc)
+
     app = QApplication(sys.argv)
     window = SettingsWindow()
     window.play_intro()

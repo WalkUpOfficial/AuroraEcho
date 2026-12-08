@@ -91,20 +91,25 @@ def model_parts():
     return sorted(MODEL_DIR.glob(PARTS_GLOB))
 
 
+def _model_ready():
+    """磁盘上已经有一份完整可用的模型了吗。"""
+    try:
+        return MODEL_FILE.exists() and MODEL_FILE.stat().st_size == MODEL_BYTES
+    except OSError:
+        return False
+
+
 def ensure_model(on_status=None):
     """（成功?, 原因）。模型在就直接过；不在就拿分卷解出来。"""
     say = on_status or (lambda text: None)
-    try:
-        if MODEL_FILE.exists() and MODEL_FILE.stat().st_size == MODEL_BYTES:
-            return True, ""
-    except OSError:
-        pass
+    if _model_ready():
+        return True, ""
 
     parts = model_parts()
     if not parts:
         return False, f"语音模型缺失：{MODEL_DIR.name}"
 
-    temp = MODEL_FILE.with_name(MODEL_FILE.name + ".part")
+    temp = MODEL_FILE.with_name(f"{MODEL_FILE.name}.{os.getpid()}.part")
     say("正在解压语音模型...")
     total = 0
     last = -10
@@ -122,7 +127,27 @@ def ensure_model(on_status=None):
                     say(f"正在解压语音模型 {min(percent, 99)}%")
         if total != MODEL_BYTES:
             raise ValueError(f"解压后 {total} 字节，应为 {MODEL_BYTES}")
-        os.replace(temp, MODEL_FILE)  # 换名是原子的，别留半截文件
+
+        # 另一个实例可能正把这份 onnx 映射着（识别器会把文件占住），
+        # 这时换名会报 WinError 32。只要它已经是完整的那份，就直接用它的。
+        for attempt in range(6):
+            try:
+                os.replace(temp, MODEL_FILE)
+                break
+            except PermissionError:
+                if _model_ready():
+                    try:
+                        temp.unlink()
+                    except OSError:
+                        pass
+                    say("语音模型已就绪")
+                    return True, ""
+                time.sleep(0.3)  # 对方也许正要关，等一下再换
+        else:
+            if _model_ready():
+                say("语音模型已就绪")
+                return True, ""
+            raise PermissionError("模型文件被其他进程占用，换不了名")
         say("语音模型已就绪")
         return True, ""
     except Exception as exc:
