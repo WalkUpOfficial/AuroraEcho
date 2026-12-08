@@ -24,6 +24,7 @@ import math
 import os
 import threading
 import time
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]  # API-Engines/voice -> 仓库根
@@ -48,6 +49,11 @@ MIN_RMS = 40  # 音量条底噪门槛
 # 第一次跑在这里拼回去解压，只解一次；之后直接命中本地文件，不花时间。
 MODEL_BYTES = 239233841  # 解压后应有的大小，用来确认没解坏
 PARTS_GLOB = "model.int8.onnx.xz.*"
+
+# 同一进程里，加载线程和耳朵线程都会来要模型；串起来做，保证只解一次。
+# 以前临时文件名只带 pid，两条线程撞在同一个 .part 上：一个先换了名，
+# 另一个再去换就报 WinError 2「找不到指定的文件」。
+_EXTRACT_LOCK = threading.Lock()
 
 
 class _Chain(io.RawIOBase):
@@ -115,63 +121,75 @@ def _drop_stale_parts(max_age=3600):
 
 
 def ensure_model(on_status=None):
-    """（成功?, 原因）。模型在就直接过；不在就拿分卷解出来。"""
+    """（成功?, 原因）。模型在就直接过；不在就拿分卷解出来。
+
+    整个解压过程用一把进程内的锁串起来：加载线程先来就它解，耳朵线程等着，
+    解完直接命中，不会两条线程同时往一个 .part 里写。
+    """
     say = on_status or (lambda text: None)
     if _model_ready():
         return True, ""
 
-    _drop_stale_parts()
-    parts = model_parts()
-    if not parts:
-        return False, f"语音模型缺失：{MODEL_DIR.name}"
+    with _EXTRACT_LOCK:
+        if _model_ready():  # 等锁的时候别人已经解好了
+            return True, ""
 
-    temp = MODEL_FILE.with_name(f"{MODEL_FILE.name}.{os.getpid()}.part")
-    say("正在解压语音模型...")
-    total = 0
-    last = -10
-    try:
-        with lzma.open(_Chain(parts), "rb") as src, temp.open("wb") as out:
-            while True:
-                block = src.read(4 * 1024 * 1024)
-                if not block:
+        _drop_stale_parts()
+        parts = model_parts()
+        if not parts:
+            return False, f"语音模型缺失：{MODEL_DIR.name}"
+
+        # 临时名带 pid + 随机尾巴：万一真有另一个进程在解，也各写各的
+        temp = MODEL_FILE.with_name(
+            f"{MODEL_FILE.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.part"
+        )
+        say("正在解压语音模型...")
+        total = 0
+        last = -10
+        try:
+            with lzma.open(_Chain(parts), "rb") as src, temp.open("wb") as out:
+                while True:
+                    block = src.read(4 * 1024 * 1024)
+                    if not block:
+                        break
+                    out.write(block)
+                    total += len(block)
+                    percent = total * 100 // MODEL_BYTES
+                    if percent - last >= 5:  # 每 5% 报一次，别刷屏
+                        last = percent
+                        say(f"正在解压语音模型 {min(percent, 99)}%")
+            if total != MODEL_BYTES:
+                raise ValueError(f"解压后 {total} 字节，应为 {MODEL_BYTES}")
+
+            # 另一个实例可能正把这份 onnx 映射着（识别器会把文件占住），
+            # 这时换名会报 WinError 32；它要是正好解完并换走了我们那份，
+            # 会报 WinError 2。两种都先看盘上是不是已经有完整的一份。
+            for attempt in range(6):
+                try:
+                    os.replace(temp, MODEL_FILE)
                     break
-                out.write(block)
-                total += len(block)
-                percent = total * 100 // MODEL_BYTES
-                if percent - last >= 5:  # 每 5% 报一次，别刷屏
-                    last = percent
-                    say(f"正在解压语音模型 {min(percent, 99)}%")
-        if total != MODEL_BYTES:
-            raise ValueError(f"解压后 {total} 字节，应为 {MODEL_BYTES}")
-
-        # 另一个实例可能正把这份 onnx 映射着（识别器会把文件占住），
-        # 这时换名会报 WinError 32。只要它已经是完整的那份，就直接用它的。
-        for attempt in range(6):
-            try:
-                os.replace(temp, MODEL_FILE)
-                break
-            except PermissionError:
+                except (PermissionError, FileNotFoundError):
+                    if _model_ready():
+                        try:
+                            temp.unlink()
+                        except OSError:
+                            pass
+                        say("语音模型已就绪")
+                        return True, ""
+                    time.sleep(0.3)  # 对方也许正要关，等一下再换
+            else:
                 if _model_ready():
-                    try:
-                        temp.unlink()
-                    except OSError:
-                        pass
                     say("语音模型已就绪")
                     return True, ""
-                time.sleep(0.3)  # 对方也许正要关，等一下再换
-        else:
-            if _model_ready():
-                say("语音模型已就绪")
-                return True, ""
-            raise PermissionError("模型文件被其他进程占用，换不了名")
-        say("语音模型已就绪")
-        return True, ""
-    except Exception as exc:
-        try:
-            temp.unlink()
-        except OSError:
-            pass
-        return False, f"模型解压失败：{exc}"
+                raise PermissionError("模型文件被其他进程占用，换不了名")
+            say("语音模型已就绪")
+            return True, ""
+        except Exception as exc:
+            try:
+                temp.unlink()
+            except OSError:
+                pass
+            return False, f"模型解压失败：{exc}"
 
 
 def purge_model(verbose=True):
@@ -184,6 +202,11 @@ def purge_model(verbose=True):
     removed = []
     for leftover in MODEL_DIR.glob("model.int8.onnx.*.part"):
         try:
+            # 自己留下的残渣随手清；别的进程刚写出来的（一分钟内）别碰，
+            # 人家可能正在解压，删了它就会在换名时报「找不到文件」
+            mine = f".{os.getpid()}." in leftover.name
+            if not mine and time.time() - leftover.stat().st_mtime < 60:
+                continue
             leftover.unlink()
             removed.append(leftover.name)
         except OSError:
