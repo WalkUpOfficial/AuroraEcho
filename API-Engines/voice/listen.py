@@ -23,6 +23,7 @@ import lzma
 import math
 import os
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]  # API-Engines/voice -> 仓库根
@@ -130,6 +131,44 @@ def ensure_model(on_status=None):
         except OSError:
             pass
         return False, f"模型解压失败：{exc}"
+
+
+def purge_model(verbose=True):
+    """退出时把解压出来的 onnx 删掉——它只是缓存，仓库里躺着两卷分卷。
+
+    监听线程可能还捏着这个文件（Windows 上会被锁住），所以隔 0.2 秒重试几次；
+    删不掉就留着，下次启动直接命中，不影响用。只删大小对得上的那份，
+    用户自己换过模型的话不动它。
+    """
+    removed = []
+    for leftover in MODEL_DIR.glob("model.int8.onnx.*.part"):
+        try:
+            leftover.unlink()
+            removed.append(leftover.name)
+        except OSError:
+            pass
+
+    try:
+        if not MODEL_FILE.exists():
+            return removed
+        if MODEL_FILE.stat().st_size != MODEL_BYTES:
+            return removed  # 不是我们解出来的那份，别碰
+    except OSError:
+        return removed
+
+    for _ in range(10):
+        try:
+            MODEL_FILE.unlink()
+            removed.append(MODEL_FILE.name)
+            break
+        except FileNotFoundError:
+            break
+        except OSError:
+            time.sleep(0.2)  # 还锁着，等一下再试
+
+    if verbose and removed:
+        print("[清理] 删掉解压出来的模型：", "、".join(removed))
+    return removed
 
 
 def wake_word():

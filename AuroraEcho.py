@@ -1018,6 +1018,7 @@ class AuroraEchoWindow(QWidget):
         self._asker = None
         self._ask_thread = None
         self._ear = None
+        self._listen = None  # 语音模块，退出时用它的 purge_model 清缓存
         self._hotkeys = {}
         self._registry = None
         self._quitting = False  # 收尾开始之后，迟到的回答不再往界面上贴
@@ -1444,6 +1445,7 @@ class AuroraEchoWindow(QWidget):
         except Exception as exc:
             print("[语音] 模块加载失败：", exc)
             return
+        self._listen = listen  # 退出时要拿它清理解压出来的模型
 
         self._ear = listen.Ear(
             on_level=self.voice_level.emit,
@@ -1878,6 +1880,25 @@ def purge_cache():
         print(f"[清理] 删掉 {count} 个 __pycache__")
 
 
+def purge_model_cache(window=None):
+    """退出时删掉解压出来的 228MB onnx：仓库里有两卷分卷，下次启动自动重解。
+
+    只删大小对得上的那份，用户自己换过模型就不动。删不掉（还锁着）也只是留着，
+    下次启动直接命中，不影响使用。
+    """
+    listener = getattr(window, "_listen", None) if window is not None else None
+    if listener is None:
+        try:
+            listener = load_module(VOICE_DIR / "listen.py", "ae_voice_listen")
+        except Exception as exc:
+            print("[清理] 语音模块不可用，跳过模型清理：", exc)
+            return
+    try:
+        listener.purge_model()
+    except Exception as exc:
+        print("[清理] 模型清理失败：", exc)
+
+
 def main() -> int:
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
@@ -1900,6 +1921,7 @@ def main() -> int:
         except Exception as exc:
             print("[引擎] 收尾失败：", exc)
     unload_model()
+    purge_model_cache(window)
     purge_cache()
     return code
 
