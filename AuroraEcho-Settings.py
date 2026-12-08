@@ -6,8 +6,10 @@
 窗口是无边框 + 透明底，所有像素都自己画，所以扩张过程中不会有系统边框闪出来。
 """
 
+import ast
 import importlib.util
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -32,13 +34,21 @@ from PyQt6.QtGui import (
     QFont,
     QFontDatabase,
     QGuiApplication,
+    QKeySequence,
     QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
     QRadialGradient,
 )
-from PyQt6.QtWidgets import QApplication, QGraphicsOpacityEffect, QLineEdit, QWidget
+from PyQt6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QGraphicsOpacityEffect,
+    QLineEdit,
+    QPushButton,
+    QWidget,
+)
 
 # ---------------- 可调常量 ----------------
 CORE_R = 9.0  # 中心实心点半径
@@ -87,7 +97,7 @@ TEXT_SELECTED = QColor(246, 250, 253)  # 选中条目
 HL_BG = QColor(255, 255, 255, 22)  # 选中那块圆角底
 HL_BORDER = QColor(255, 255, 255, 34)  # 选中底色的描边
 HL_BAR = QColor(238, 247, 252, 210)  # 左侧指示条
-HL_MOVE_MS = 260  # 选中框平滑切换的时长
+HL_MOVE_MS = 500  # 选中框滑过去用整段切页的时间，和页面同一个节奏
 
 # 左上角标题
 TITLE_TEXT = "Aurora Echo"
@@ -126,12 +136,14 @@ CONTENT_W = 620  # 每行内容宽度：文字算到开关右边
 PAGE_FADE_MS = 320  # 内容淡入
 PAGE_FADE_OUT_MS = 220  # 内容切走时淡出
 PAGE_FADE_DELAY = 240  # 条目开始滑入之后等多久内容再淡出来
-PAGE_RISE = 64.0  # 进场起点：从下方这么高飘上来（像素）
-PAGE_DEPTH = 0.91  # 进场起点：先"远一点"，一路推到 1.0，才有从深处来的感觉
-PAGE_IN_MS = 460  # 飘升时长
-PAGE_OUT_X = 150.0  # 切走时往右让开的距离
-PAGE_OUT_MS = 200  # 让开时长
-PAGE_ENTER_GAP = 100  # 旧页先让一点（0.1 秒），新页紧接着从下面上来
+PAGE_RISE = 18.0  # 进场起点：只飘这么高——位移越小，一格一格的台阶越看不出来
+PAGE_DEPTH = 1.0  # 不再缩放：每帧改字号会让整页文字重新描一遍，卡就卡在这儿
+PAGE_IN_MS = 350  # 进场：接着旧页的余温起来，一共 0.5 秒收完
+PAGE_OUT_X = 36.0  # 切走时往右让开的距离，短时长里 36px 已经够读出来
+PAGE_OUT_MS = 200  # 让开：0.2 秒化掉旧页，别和新页叠成重影
+PAGE_ENTER_GAP = 150  # 旧页剩一成多时新页就起，整体 0.5 秒
+PAGE_TICK_MS = 8  # 切页动画的帧间隔：125Hz 看着一样顺，但每秒少画三分之一
+# 整段切页 = PAGE_ENTER_GAP + PAGE_IN_MS = 0.5 秒，两头交叠 50ms，不叠字
 
 ROW_LABEL_COLOR = QColor(222, 232, 240)
 ROW_DESC_COLOR = QColor(126, 139, 153)
@@ -150,6 +162,9 @@ KNOB_COLOR = QColor(248, 250, 252)
 CONFIG_PATH = (
     Path(__file__).resolve().with_name("config") / "startup" / "AuroraEcho.json"
 )
+# 唤醒词单独一个文件，听写那边（listen.py）就认这个路径
+WAKE_FILE = Path(__file__).resolve().with_name("config") / "ListenKeyWords.json"
+WAKE_DEFAULT = "你好极光"
 
 DEFAULT_CONFIG = {
     "start with Settings": True,  # 加载完自动打开设置
@@ -159,9 +174,11 @@ DEFAULT_CONFIG = {
     "start animation": True,  # 开场动效
     "warm up ai": True,  # 启动时预热模型
     "auto start": False,  # 开机自启
-    "stay in tray": True,  # 常驻后台
+    "stay in tray": True,  # 加载完常驻后台
     # ---- 动画页 ----
     "animation": True,  # 总开关
+    "animate input": True,  # 主窗口底下那个打字框滑出来
+    "auto hide after answer": True,  # 答完自动收起主窗口
     "animate startup window": True,
     "animate progress bar": True,
     "animate window fade": True,
@@ -188,6 +205,7 @@ DEFAULT_CONFIG = {
     "api key": "",  # 云端密钥
     "word limit": "2000",  # 本地模型的字数上限
     "model": "qwen3:8b",  # 本地要用的模型
+    "thinking level": "普通",  # 推理深度：极低 / 低 / 普通 / 高 / 极高
     "timeout": "60",  # 等回答最多等多少秒
     # ---- 权限页：键名必须和 API-Engines/tools 里各工具的 PERM 对上 ----
     "tools enabled": True,  # 工具总开关
@@ -197,6 +215,22 @@ DEFAULT_CONFIG = {
     "perm clipboard": True,  # 剪贴板
     "perm write file": False,  # 操控本地文件（会改用户的文件，默认关）
     "perm system": False,  # 操控系统（等于把机器交出去，默认关）
+    # ---- 高级操作页 ----
+    "surface control": False,  # 表面化操控
+    "custom tts": False,  # 自行设置 TTS 语音
+    "lock screen": False,  # 锁屏界面也能调用
+    "hotkey": "",  # 全局快捷键，例如 Ctrl+Alt+Space
+    "params": {},  # 高级页里改过的常量（覆盖源码默认值，只影响运行期）
+    # ---- 唤出页 ----
+    "wake word": WAKE_DEFAULT,  # 自定义唤醒词，和 ListenKeyWords.json 同步
+    "wake key": "",  # 手动唤出的快捷键，留空就是不绑
+    "wake popup": True,  # 唤出时弹出窗口
+    "wake sound": True,  # 播放音效总开关
+    "wake chime": True,  # 唤醒瞬间响一声
+    "wake icon": True,  # 接完指令后还留个图标
+    # ---- 外观页 ----
+    "theme": "默认",  # 默认 / 桃花 / 波浪 / 自定义 MP4
+    "theme video": "",  # 自定义 MP4 的路径
 }
 
 # 启动页每一行：(配置键, 名称, 说明)
@@ -212,6 +246,8 @@ STARTUP_ITEMS = (
 # 动画页每一行：(配置键, 名称, 说明)。第一条是总开关，管住后面所有行。
 ANIMATION_ITEMS = (
     ("animation", "动画总开关", "关掉之后下面的全部失效"),
+    ("animate input", "输入框渐变动画", "窗口底下那个打字框滑出来的那一下；关掉就直接摆在那儿"),
+    ("auto hide after answer", "答完自动收起窗口", "回答显示完就淡回托盘；鼠标停在窗口上或正在打字就先不收"),
     ("animate startup window", "启动动画窗口", ""),
     ("animate progress bar", "动画进度条", ""),
     ("animate window fade", "动画窗口渐变动画", ""),
@@ -241,6 +277,41 @@ PERMISSION_ITEMS = (
     ("perm write file", "操控本地文件", "写、改、删、移动文件；开了等于把文件系统交给它"),
     ("perm system", "操控系统", "执行命令、看进程；开了等于把整台机器交出去"),
 )
+
+# 高级操作页：前三行是开关，第四行是录快捷键，下面全是常量
+ADV_ITEMS = (
+    ("surface control", "启用表面化操控", "让 AI 真的按键、点鼠标、调音量、锁屏；底层走 System32"),
+    ("custom tts", "自行设置 TTS 语音", "不用系统朗读，改走自己的语音合成（在 API-Engines 里配）"),
+    ("lock screen", "支持在锁屏界面调用", "锁屏时也能唤起 AuroraEcho 回答问题"),
+)
+ADV_ROW_H = 66  # 前三行每行高度
+HOTKEY_W = 190  # 快捷键控件宽度
+HOTKEY_H = 30
+PARAM_ROW_H = 26  # 常量清单单行高度
+
+# 唤出页：五条配置 + 顶上那块方案说明
+WAKE_ITEMS = (
+    ("wake popup", "唤出时弹出窗口", "关掉就只在托盘里亮一下，不抢焦点"),
+    ("wake sound", "播放音效", "总开关；音效文件在 assets/sound/，唤醒一声、答完一声"),
+    ("wake chime", "唤醒时提示音", "听到唤醒词的那一刻响一下，确认它听见了"),
+    ("wake icon", "接受指令之后显示图标", "答完不立刻消失，留个小图标等你下一句"),
+)
+WAKE_ROW_H = 62
+WAKE_WORD_W = 220  # 唤醒词输入框：词都短，不用占满 260
+WAKE_CARD_H = 152  # 顶上那块方案说明的高度
+
+# 外观页：四张主题卡片，每张左边画一个小样，右边名字 + 一句说明
+THEMES = (
+    ("默认", "跟这个设置窗同一块底色，中间一颗实心绿核，外面一圈圆润的瓣"),
+    ("桃花", "粉白核，外圈是张开的花瓣，落花一直慢慢往下飘"),
+    ("波浪", "一圈一圈的水波，声音越大浪越高"),
+    ("自定义 MP4", "你自己的视频铺在核后面，圆核浮在上面"),
+)
+THEME_CARD_H = 84  # 单张卡片高度
+THEME_GAP = 12  # 卡片间距
+THEME_PREVIEW = 56  # 卡片里那个小样的边长
+THEME_PATH_TOP_GAP = 18  # 卡片区到"视频文件"那行的距离
+THEME_PATH_H = 34
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "AuroraEcho"
@@ -283,6 +354,36 @@ def save_config(cfg):
     except Exception as exc:
         print("[配置] 保存失败：", exc)
         return False
+
+
+def load_wake_word():
+    """唤醒词存在 config/ListenKeyWords.json，和听写模块共用一份。"""
+    try:
+        text = json.loads(WAKE_FILE.read_text(encoding="utf-8")).get("key", "")
+        text = (text or "").replace(" ", "").strip()
+        return text or WAKE_DEFAULT
+    except Exception:
+        return WAKE_DEFAULT
+
+
+def clean_wake_word(text):
+    """只留字：空格、标点、换行都不算，太短就退回默认。"""
+    keep = "".join(ch for ch in str(text) if not ch.isspace() and ch not in "，。、！？,.'\"")
+    return keep if len(keep) >= 2 else WAKE_DEFAULT
+
+
+def save_wake_word(text):
+    """写回 ListenKeyWords.json，同时把副本记进主配置，方便别处引用。"""
+    word = clean_wake_word(text)
+    try:
+        WAKE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        temp = WAKE_FILE.with_name(WAKE_FILE.name + ".tmp")
+        temp.write_text(json.dumps({"key": word}, ensure_ascii=False, indent=4), encoding="utf-8")
+        temp.replace(WAKE_FILE)
+        print("[唤出] 唤醒词已改为", word)
+    except Exception as exc:
+        print("[唤出] 唤醒词保存失败：", exc)
+    return word
 
 
 def self_command():
@@ -337,7 +438,15 @@ class Motion(QObject):
       3. on_frame 收到的已经是缓动后的值，调用方拿到就用。
     """
 
-    def __init__(self, parent, on_frame, duration, curve=QEasingCurve.Type.Linear, on_done=None):
+    def __init__(
+        self,
+        parent,
+        on_frame,
+        duration,
+        curve=QEasingCurve.Type.Linear,
+        on_done=None,
+        tick_ms=None,
+    ):
         super().__init__(parent)
         self._on_frame = on_frame
         self._on_done = on_done
@@ -346,7 +455,8 @@ class Motion(QObject):
         self._clock = QElapsedTimer()
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self._timer.setInterval(ANIM_TICK_MS)
+        # 默认 5ms（≈200Hz）；整页淡入这种每帧都要重画一遍的，传大一点省机器
+        self._timer.setInterval(int(tick_ms or ANIM_TICK_MS))
         self._timer.timeout.connect(self._tick)
 
     def start(self):
@@ -491,7 +601,7 @@ class NavList(QWidget):
             self,
             lambda v: setattr(self, "hlY", start_y + (end_y - start_y) * v),
             HL_MOVE_MS,
-            QEasingCurve.Type.OutCubic,
+            QEasingCurve.Type.InOutSine,  # 1.5 秒里两头缓、中间匀，滑过去才有"推"的质感
         ).start()
         self.changed.emit(index)
 
@@ -801,22 +911,31 @@ class BasePage(QWidget):
         self._anim = None
 
     def fade_in(self):
-        """进场：从右下方稍远处飘上来，一边飘一边从透明到实。"""
+        """进场：极轻地往上飘一点，主要是显出来。
+
+        整段 0.35 秒，曲线用 InOutSine——两头都不撞墙，短时长也不显急。
+        位移只留 18px：位置动画是一格一格走的，走得越少越看不出来，
+        真正的细全靠透明度（它是连续量，没有台阶）。
+        """
         self._stop_anim()
         self.show()
-        self._set_motion(shift_x=0.0, rise=PAGE_RISE, depth=PAGE_DEPTH)
+        self._set_motion(shift_x=0.0, rise=PAGE_RISE, depth=1.0)
         self.fade = 0.0
         self._anim = Motion(
-            self, self._apply_in, PAGE_IN_MS, QEasingCurve.Type.OutCubic
+            self,
+            self._apply_in,
+            PAGE_IN_MS,
+            QEasingCurve.Type.InOutSine,
+            tick_ms=PAGE_TICK_MS,
         ).start()
 
     def _apply_in(self, t):
-        """t 0→1：高度落到位、纵深推到 1、透明度前段就追上来。"""
-        self._set_motion(rise=PAGE_RISE * (1.0 - t), depth=PAGE_DEPTH + (1.0 - PAGE_DEPTH) * t)
-        self.fade = min(1.0, t * 1.3)
+        """t 0→1：整段匀速变实，落定时正好满，中间没有半截停顿。"""
+        self._set_motion(rise=PAGE_RISE * (1.0 - t))
+        self.fade = t
 
     def fade_out(self):
-        """退场：整页往右让开并淡掉，给下一张腾地方。"""
+        """退场：轻轻往右让一点、慢慢淡下去，和新页的浮现完全同步。"""
         self._stop_anim()
         if self._fx.opacity() <= 0.01:
             self.hide()
@@ -828,10 +947,15 @@ class BasePage(QWidget):
             self._set_motion(
                 shift_x=shift0 + (PAGE_OUT_X - shift0) * t, rise=rise0 * (1.0 - t)
             )
-            self.fade = alpha0 * max(0.0, 1.0 - t) ** 1.3
+            self.fade = alpha0 * (1.0 - t) ** 1.1
 
         self._anim = Motion(
-            self, frame, PAGE_OUT_MS, QEasingCurve.Type.OutQuad, self._hide_if_faded
+            self,
+            frame,
+            PAGE_OUT_MS,
+            QEasingCurve.Type.InOutSine,
+            self._hide_if_faded,
+            tick_ms=PAGE_TICK_MS,
         ).start()
 
     def _hide_if_faded(self):
@@ -881,6 +1005,7 @@ class SettingsPage(BasePage):
         self._cfg = cfg
         self._on_change = on_change
         self._master = master_key  # 总开关的键，其余行听它的
+        self._compact = compact
         self._row_h = ROW_COMPACT_H if compact else ROW_H
         self._note = note  # 列表底下那行小字，没有就不画
         self._toggles = {}
@@ -896,11 +1021,25 @@ class SettingsPage(BasePage):
     def _relayout(self):
         """开关贴右：每行都靠内容区右边，纵向按行号排。"""
         width = self._content_width()
+        if self._compact:
+            self._row_h = self._fit_row_h()
         for i, (key, _, _) in enumerate(self._items):
             x = PAGE_PAD + width - TOGGLE_W
             y = ROW_TOP + i * self._row_h + (self._row_h - TOGGLE_H) // 2
             self._movers[key] = (self._toggles[key], x, y, TOGGLE_W, TOGGLE_H)
         super()._relayout()
+
+    def _fit_row_h(self):
+        """紧凑页按页面高度反算行高。
+
+        动画页条目最多（18 条），屏幕矮一点、缩放开大一点，最后几行就出屏了。
+        宁可每行挤两像素，也不能让用户看不到最下面那几项。
+        """
+        count = max(1, len(self._items))
+        avail = self.height() - ROW_TOP - 24
+        if avail <= 0:
+            return ROW_COMPACT_H  # 还没定尺寸，先按标准排
+        return max(44.0, min(float(ROW_COMPACT_H), avail / count))
 
     def _refresh_enabled(self):
         """总开关关掉：下面所有行直接灰掉，连点都点不动。"""
@@ -979,6 +1118,16 @@ ENGINE_PROVIDERS = (
     "自定义",
 )
 ENGINE_ROW_H = 58  # 每行高度
+
+# 推理深度五档：存的是短名，下拉里给人看的是带解释的长句
+THINK_LEVELS = ("极低", "低", "普通", "高", "极高")
+THINK_LABELS = (
+    "极低 · 不思考，直接给答案",
+    "低 · 略想一下就说，追求快",
+    "普通 · 不加任何提示",
+    "高 · 先理性分析再开口",
+    "极高 · 推理 + 自查，不许跳步",
+)
 FIELD_W = 260  # 输入框宽度
 CHOICE_W = 240  # 选择器宽度
 SHOP_ROW_H = 44  # 货架单行高度
@@ -1015,6 +1164,30 @@ def load_engine_module(rel_path, name):
     sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
+
+
+# 来不及跑完、又不该被销毁的线程先寄在这儿：引用留着，它们自己跑完再被回收
+_PARKED = []
+
+
+def park_thread(thread, wait_ms=1500):
+    """别让还在跑的 QThread 跟着窗口一起被销毁——"QThread: Destroyed while
+    thread is still running" 这句警告就是这么来的。
+
+    先给一点时间让它自己收尾；还不完就摘掉父对象、留个引用，
+    让它在后台跑完，而不是在窗口析构时被硬砍。
+    """
+    if thread is None:
+        return
+    try:
+        if not thread.isRunning():
+            return
+        thread.wait(wait_ms)
+        if thread.isRunning():
+            thread.setParent(None)
+            _PARKED.append(thread)
+    except RuntimeError:
+        pass  # 底层对象已经被 Qt 删掉了，没什么可等的
 
 
 class Field(QLineEdit):
@@ -1427,6 +1600,7 @@ class EnginePage(BasePage):
                 ("field", "api url", "接口地址", "Ollama 默认 127.0.0.1:11434"),
                 ("field", "word limit", "字数限制", "一次最多回多少字"),
                 ("choice", "model", "模型选择", "下面下载完会自动选上"),
+                ("choice", "thinking level", "推理深度", "极低=别想、直接答；极高=推理加自查"),
                 ("field", "timeout", "超时时间", "秒"),
             ]
         return [
@@ -1546,26 +1720,41 @@ class EnginePage(BasePage):
         widget = self._choices.get(key)
         if widget is None or self._win is None:
             return
-        options = ENGINE_PROVIDERS if key == "ai provider" else self._model_options()
+        if key == "ai provider":
+            options, values = list(ENGINE_PROVIDERS), list(ENGINE_PROVIDERS)
+            now = self._provider()
+        elif key == "thinking level":
+            # 下拉显示长解释，落盘只存短名
+            options, values = list(THINK_LABELS), list(THINK_LEVELS)
+            now = self._cfg.get("thinking level", "普通")
+        else:
+            options, values = self._model_options(), self._model_options()
+            now = self._cfg.get("model", "")
         if not options:
             return
-        current = (
-            ENGINE_PROVIDERS.index(self._provider())
-            if key == "ai provider" and self._provider() in ENGINE_PROVIDERS
-            else 0
-        )
+        current = values.index(now) if now in values else 0
         anchor = QRect(widget.mapTo(self._win, widget.rect().topLeft()), widget.size())
 
         popup = Popup(self._win, options, current, anchor)
         self._win._popup = popup
 
-        def picked(index, k=key, opts=tuple(options)):
-            value = opts[index]
+        def picked(index, k=key, vals=tuple(values)):
+            value = vals[index]
             self._on_change(k, value)  # 换家的话重排已经在里面做了
             if k != "ai provider":
                 widget.setText(str(value))
 
         popup.picked.connect(picked)
+
+    # ---------------- 收尾 ----------------
+    def shutdown(self):
+        """关窗前的收尾：探测和下载都是后台线程，走之前得安顿好。
+
+        下载线程尤其不能等——一个 5GB 模型能拉十分钟，等不起，
+        所以 park_thread 只在很短时间里等一下，没完就摘掉父对象让它继续跑。
+        """
+        park_thread(getattr(self, "_probe", None))
+        park_thread(getattr(self, "_pull", None))
 
     # ---------------- 探测 ----------------
     def _probe_now(self):
@@ -1692,6 +1881,845 @@ class EnginePage(BasePage):
             )
 
 
+class HotkeyField(QWidget):
+    """点一下进入录制，按下组合键就记住；Esc 只取消这一次录制，不关窗口。"""
+
+    changed = pyqtSignal(str)
+
+    def __init__(self, parent, value=""):
+        super().__init__(parent)
+        self._value = value or ""
+        self._capturing = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def value(self):
+        return self._value
+
+    def setValue(self, text):
+        self._value = text or ""
+        self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._capturing = True
+            self.setFocus()
+            self.update()
+        super().mousePressEvent(event)
+
+    def focusOutEvent(self, event):
+        if self._capturing:
+            self._capturing = False
+            self.update()
+        super().focusOutEvent(event)
+
+    def keyPressEvent(self, event):
+        if not self._capturing:
+            return super().keyPressEvent(event)
+
+        if event.key() == Qt.Key.Key_Escape:
+            self._capturing = False
+            self.update()
+            return
+
+        mods = event.modifiers()
+        only_modifier = event.key() in (
+            Qt.Key.Key_Control,
+            Qt.Key.Key_Shift,
+            Qt.Key.Key_Alt,
+            Qt.Key.Key_Meta,
+        )
+        if only_modifier:
+            return  # 只按住修饰键，还没按到真正的键，继续等
+
+        parts = []
+        if mods & Qt.KeyboardModifier.ControlModifier:
+            parts.append("Ctrl")
+        if mods & Qt.KeyboardModifier.AltModifier:
+            parts.append("Alt")
+        if mods & Qt.KeyboardModifier.ShiftModifier:
+            parts.append("Shift")
+        if mods & Qt.KeyboardModifier.MetaModifier:
+            parts.append("Win")
+        parts.append(QKeySequence(event.key()).toString())
+
+        text = "+".join(p for p in parts if p)
+        if text:
+            self._value = text
+            self._capturing = False
+            self.update()
+            self.changed.emit(text)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        painter.setPen(QPen(QColor(255, 255, 255, 34), 1))
+        painter.setBrush(QColor(255, 255, 255, 10 if self.underMouse() else 6))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+
+        if self._capturing:
+            text, color = "按下组合键…", QColor(124, 247, 208, 230)
+        elif self._value:
+            text, color = self._value, QColor(232, 240, 246)
+        else:
+            text, color = "点这里绑定", QColor(126, 139, 153, 200)
+
+        painter.setPen(color)
+        painter.setFont(QFont(TEXT_FAMILY, 10))
+        painter.drawText(
+            QRectF(self.rect()),
+            Qt.AlignmentFlag.AlignCenter,
+            text,
+        )
+
+
+class ParamList(QWidget):
+    """常量清单：滚轮翻页，点数值就地改，改完写进配置的覆盖表。
+
+    这堆东西一屏放不下（八十多条），所以自己不画滚动条以外的东西：
+    只按当前偏移挑出看得见的那几行来画，滚轮一动改偏移、重画。
+    """
+
+    def __init__(self, parent, items, on_commit):
+        super().__init__(parent)
+        self._items = list(items)  # [(名字, 当前文本, 来自哪个文件)]
+        self._on_commit = on_commit
+        self._offset = 0
+        self._hover = -1
+        self._editor = None
+        self._editing = -1
+        self.setMouseTracking(True)
+
+    def _max_offset(self):
+        return max(0, len(self._items) * PARAM_ROW_H - self.height())
+
+    def _index_at(self, pos):
+        if not self.rect().contains(pos.toPoint()):
+            return -1
+        index = int((pos.y() + self._offset) // PARAM_ROW_H)
+        return index if 0 <= index < len(self._items) else -1
+
+    def wheelEvent(self, event):
+        step = PARAM_ROW_H * 3
+        self._commit()  # 正在改的那行先落下来，别一滚就丢了
+        self._offset += -step if event.angleDelta().y() > 0 else step
+        self._offset = max(0, min(self._max_offset(), self._offset))
+        self.update()
+
+    def mouseMoveEvent(self, event):
+        index = self._index_at(event.position())
+        if index != self._hover:
+            self._hover = index
+            self.update()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        self._hover = -1
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        index = self._index_at(event.position())
+        if index >= 0 and event.button() == Qt.MouseButton.LeftButton:
+            self._open_editor(index)
+        super().mousePressEvent(event)
+
+    def _open_editor(self, index):
+        self._commit()  # 上一行还在改就先存掉，再开新的
+        _, text, _ = self._items[index]
+        top = index * PARAM_ROW_H - self._offset
+        editor = QLineEdit(self)
+        editor.setText(text)
+        editor.setGeometry(int(self.width() * 0.38), top + 1, int(self.width() * 0.58), PARAM_ROW_H - 2)
+        editor.show()
+        editor.setFocus()
+        editor.selectAll()
+        editor.returnPressed.connect(self._commit)
+        editor.editingFinished.connect(self._commit)
+        self._editor = editor
+        self._editing = index
+
+    def _close_editor(self):
+        if self._editor is None:
+            return
+        editor, self._editor, self._editing = self._editor, None, -1
+        editor.hide()
+        editor.deleteLater()
+
+    def _commit(self):
+        if self._editor is None:
+            return
+        text = self._editor.text().strip()
+        index = self._editing
+        self._close_editor()
+        if index < 0 or index >= len(self._items) or not text:
+            self.update()
+            return
+        name, _, source = self._items[index]
+        self._items[index] = (name, text, source)
+        self._on_commit(name, text)
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        painter.setClipRect(self.rect())
+
+        first = max(0, self._offset // PARAM_ROW_H)
+        last = min(len(self._items), first + self.height() // PARAM_ROW_H + 2)
+        name_font = QFont(TEXT_FAMILY, 9)
+        value_font = QFont(TEXT_FAMILY, 9)
+
+        for i in range(first, last):
+            name, text, _ = self._items[i]
+            top = i * PARAM_ROW_H - self._offset
+            row = QRectF(0, top, self.width(), PARAM_ROW_H)
+
+            if i == self._hover:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(255, 255, 255, 14))
+                painter.drawRoundedRect(row.adjusted(0, 2, 0, -2), 7, 7)
+
+            painter.setFont(name_font)
+            painter.setPen(QColor(176, 192, 208, 225))
+            painter.drawText(
+                row.adjusted(12, 0, 0, 0),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                name,
+            )
+            painter.setFont(value_font)
+            painter.setPen(QColor(232, 240, 246, 235))
+            painter.drawText(
+                QRectF(self.width() * 0.38, top, self.width() * 0.60, PARAM_ROW_H),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                text,
+            )
+
+        # 右边一条细滚动条，只有内容超出一屏时才画
+        if self._max_offset() > 0:
+            track = QRectF(self.width() - 4, 0, 3, self.height())
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(255, 255, 255, 18))
+            painter.drawRoundedRect(track, 1.5, 1.5)
+            span = self.height() / (len(self._items) * PARAM_ROW_H)
+            thumb_h = max(24.0, self.height() * span)
+            thumb_y = (self.height() - thumb_h) * (self._offset / self._max_offset())
+            painter.setBrush(QColor(255, 255, 255, 60))
+            painter.drawRoundedRect(QRectF(track.x(), thumb_y, 3, thumb_h), 1.5, 1.5)
+
+
+def read_constants(paths):
+    """把两个文件顶层的全大写常量抠出来，给高级页当可调参数表。
+
+    只用 ast 读字面量，不 import、不执行，所以文件里有什么都不怕。
+    """
+    out, seen = [], set()
+    for path in paths:
+        try:
+            tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        for node in tree.body:
+            if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+                continue
+            target = node.targets[0]
+            if not isinstance(target, ast.Name):
+                continue
+            name = target.id
+            if not name.isupper() or name.startswith("_") or name in seen:
+                continue
+            try:
+                value = ast.literal_eval(node.value)
+            except Exception:
+                continue
+            if isinstance(value, bool):
+                text = "true" if value else "false"
+            elif isinstance(value, (int, float)):
+                text = repr(value)
+            elif isinstance(value, str):
+                text = value
+            else:
+                continue
+            seen.add(name)
+            out.append((name, text, Path(path).name))
+    return out
+
+
+class AdvancedPage(BasePage):
+    """高级操作：三个开关 + 一个快捷键 + 一屏能滚的常量表。"""
+
+    def __init__(self, parent, cfg, on_change):
+        super().__init__(parent, "高级操作")
+        self._cfg = cfg
+        self._on_change = on_change
+        self._toggles = {}
+
+        for key, _, _ in ADV_ITEMS:
+            toggle = Toggle(bool(cfg.get(key, False)), self)
+            toggle.toggled.connect(lambda value, k=key: self._on_toggle(k, value))
+            self._toggles[key] = toggle
+            self._movers[key] = (toggle, 0, 0, TOGGLE_W, TOGGLE_H)
+
+        self._hotkey = HotkeyField(self, cfg.get("hotkey", ""))
+        self._hotkey.changed.connect(self._on_hotkey)
+        self._movers["hotkey"] = (self._hotkey, 0, 0, HOTKEY_W, HOTKEY_H)
+
+        saved = cfg.get("params") or {}
+        items = []
+        base = Path(__file__).resolve().parent
+        for name, text, source in read_constants(
+            [base / "AuroraEcho.py", base / "AuroraEcho-Settings.py"]
+        ):
+            items.append((name, str(saved.get(name, text)), source))
+        self._params = ParamList(self, items, self._on_param)
+        self._movers["params"] = (self._params, 0, 0, 0, 0)
+        self._relayout()
+
+    # ---------------- 写入 ----------------
+    def _on_toggle(self, key, value):
+        self._cfg[key] = value
+        self._on_change(key, value)
+
+    def _on_hotkey(self, text):
+        self._cfg["hotkey"] = text
+        self._on_change("hotkey", text)
+
+    def _on_param(self, name, text):
+        table = self._cfg.get("params")
+        if not isinstance(table, dict):
+            table = {}
+            self._cfg["params"] = table
+        table[name] = text
+        self._on_change("params", table)
+
+    # ---------------- 布局 ----------------
+    def _rows_bottom(self):
+        return ROW_TOP + len(ADV_ITEMS) * ADV_ROW_H
+
+    def _hotkey_top(self):
+        return self._rows_bottom() + 14
+
+    def _list_top(self):
+        # 30 录制框 + 22 说明 + 54 分割线和两行提示，别让字压到框或第一行上
+        return self._hotkey_top() + HOTKEY_H + 76
+
+    def _relayout(self):
+        width = self._content_width()
+        for i, (key, _, _) in enumerate(ADV_ITEMS):
+            self._movers[key] = (
+                self._toggles[key],
+                PAGE_PAD + width - TOGGLE_W,
+                ROW_TOP + i * ADV_ROW_H + (ADV_ROW_H - TOGGLE_H) // 2,
+                TOGGLE_W,
+                TOGGLE_H,
+            )
+        self._movers["hotkey"] = (
+            self._hotkey,
+            PAGE_PAD + width - HOTKEY_W,
+            self._hotkey_top(),
+            HOTKEY_W,
+            HOTKEY_H,
+        )
+        self._movers["params"] = (
+            self._params,
+            PAGE_PAD,
+            self._list_top(),
+            width,
+            max(90, self.height() - self._list_top() - 30),
+        )
+        super()._relayout()
+
+    # ---------------- 绘制 ----------------
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        self._begin_paint(painter)
+        self._paint_title(painter)
+
+        label_font = QFont(TEXT_FAMILY, ROW_LABEL_PT)
+        desc_font = QFont(TEXT_FAMILY, ROW_DESC_PT)
+        width = self._content_width() - TOGGLE_W - 24
+        centered = (ADV_ROW_H - 24) / 2
+
+        for i, (key, name, desc) in enumerate(ADV_ITEMS):
+            top = ROW_TOP + i * ADV_ROW_H
+            painter.setFont(label_font)
+            painter.setPen(QColor(ROW_LABEL_COLOR))
+            painter.drawText(
+                QRectF(PAGE_PAD, top + (10 if desc else centered), width, 24),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                name,
+            )
+            if desc:
+                painter.setFont(desc_font)
+                painter.setPen(QColor(ROW_DESC_COLOR))
+                painter.drawText(
+                    QRectF(PAGE_PAD, top + 34, width, 20),
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    desc,
+                )
+
+        # 快捷键那一行：右边是录制控件，左边照旧写标题
+        hot_top = self._hotkey_top()
+        painter.setFont(label_font)
+        painter.setPen(QColor(ROW_LABEL_COLOR))
+        painter.drawText(
+            QRectF(PAGE_PAD, hot_top - 4, width, HOTKEY_H + 8),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            "绑定快捷键",
+        )
+        painter.setFont(desc_font)
+        painter.setPen(QColor(ROW_DESC_COLOR))
+        painter.drawText(
+            QRectF(PAGE_PAD, hot_top + 32, width, 18),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            "点右边那个框，按下想用的组合键；Esc 只取消这一次录制",
+        )
+
+        # 分割线 + 警告 + 清单（都相对录制框往下排，别互相压）
+        divider_y = hot_top + 56
+        painter.setPen(QPen(QColor(255, 255, 255, 20), 1))
+        painter.drawLine(
+            QPointF(PAGE_PAD, divider_y),
+            QPointF(PAGE_PAD + self._content_width(), divider_y),
+        )
+
+        painter.setFont(QFont(TEXT_FAMILY, 9))
+        painter.setPen(QColor(240, 179, 107, 225))  # 跟主程序里的 COLOR_WARN 一个色
+        painter.drawText(
+            QRectF(PAGE_PAD, divider_y + 6, self._content_width(), 22),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            "谨慎调整：下面这些是程序里的常量，直接决定动画、窗口和加载的手感。不是专业人员请不要更改。",
+        )
+        painter.setPen(QColor(126, 139, 153, 160))
+        painter.drawText(
+            QRectF(PAGE_PAD, divider_y + 28, self._content_width(), 18),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            f"共 {len(self._params._items)} 项 · 点数值就地改 · 滚轮翻页 · 改完下次启动生效",
+        )
+
+
+class WakePage(BasePage):
+    """唤出页：先说清楚语音方案，再给五条配置。
+
+    说明那块不是装饰，是告诉用户这套东西吃多少资源、跑在哪、走不走网络——
+    语音方案最怕的就是"不知道它在偷听什么"，写明白比藏起来强。
+    """
+
+    def __init__(self, parent, cfg, on_change):
+        super().__init__(parent, "唤出")
+        self._cfg = cfg
+        self._on_change = on_change
+        self._toggles = {}
+
+        self._hotkey = HotkeyField(self, cfg.get("wake key", ""))
+        self._hotkey.changed.connect(self._on_hotkey)
+        self._movers["wake key"] = (self._hotkey, 0, 0, HOTKEY_W, HOTKEY_H)
+
+        # 唤醒词：改完按回车（或点别处）就写进 config/ListenKeyWords.json
+        self._word = Field(load_wake_word(), self._on_word, self)
+        self._word.setPlaceholderText(WAKE_DEFAULT)
+        self._movers["wake word"] = (self._word, 0, 0, WAKE_WORD_W, 26)
+
+        for key, _, _ in WAKE_ITEMS:
+            toggle = Toggle(bool(cfg.get(key, False)), self)
+            toggle.toggled.connect(lambda value, k=key: self._on_toggle(k, value))
+            self._toggles[key] = toggle
+            self._movers[key] = (toggle, 0, 0, TOGGLE_W, TOGGLE_H)
+
+        self._relayout()
+
+    # ---------------- 写入 ----------------
+    def _on_toggle(self, key, value):
+        self._cfg[key] = value
+        self._on_change(key, value)
+
+    def _on_hotkey(self, text):
+        self._cfg["wake key"] = text
+        self._on_change("wake key", text)
+
+    def _on_word(self, text, widget=None):
+        """唤醒词：落盘两份（ListenKeyWords.json + 主配置），把清洗过的结果回填输入框。"""
+        word = save_wake_word(text)
+        if widget is not None and widget.text() != word:
+            widget.setText(word)
+        self._cfg["wake word"] = word
+        self._on_change("wake word", word)
+
+    # ---------------- 布局 ----------------
+    def _rows_top(self):
+        return ROW_TOP + WAKE_CARD_H + 14
+
+    def _relayout(self):
+        width = self._content_width()
+        top = self._rows_top()
+        self._movers["wake word"] = (
+            self._word,
+            PAGE_PAD + width - WAKE_WORD_W,
+            top + (WAKE_ROW_H - 26) // 2,
+            WAKE_WORD_W,
+            26,
+        )
+        self._movers["wake key"] = (
+            self._hotkey,
+            PAGE_PAD + width - HOTKEY_W,
+            top + WAKE_ROW_H + (WAKE_ROW_H - HOTKEY_H) // 2,
+            HOTKEY_W,
+            HOTKEY_H,
+        )
+        for i, (key, _, _) in enumerate(WAKE_ITEMS):
+            self._movers[key] = (
+                self._toggles[key],
+                PAGE_PAD + width - TOGGLE_W,
+                top + (i + 2) * WAKE_ROW_H + (WAKE_ROW_H - TOGGLE_H) // 2,
+                TOGGLE_W,
+                TOGGLE_H,
+            )
+        super()._relayout()
+
+    # ---------------- 绘制 ----------------
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        self._begin_paint(painter)
+        self._paint_title(painter)
+
+        width = self._content_width()
+        label_font = QFont(TEXT_FAMILY, ROW_LABEL_PT)
+        desc_font = QFont(TEXT_FAMILY, ROW_DESC_PT)
+
+        # 方案说明卡片
+        card = QRectF(PAGE_PAD, ROW_TOP, width, WAKE_CARD_H)
+        painter.setPen(QPen(QColor(255, 255, 255, 22), 1))
+        painter.setBrush(QColor(255, 255, 255, 8))
+        painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
+
+        painter.setFont(QFont(TEXT_FAMILY, 10))
+        painter.setPen(QColor(124, 247, 208, 235))
+        painter.drawText(
+            card.adjusted(18, 14, -18, 0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+            "唤醒词怎么工作",
+        )
+
+        painter.setFont(desc_font)
+        painter.setPen(QColor(176, 192, 208, 225))
+        lines = [
+            "只用 SenseVoice 一个模型：int8 230 MB，纯 CPU，不联网。",
+            "整句说完（静 1 秒）才解一次，平时几乎不占 CPU。",
+            "中文错字率约 8%，比 Vosk 小模型的 23% 少错三分之二。",
+            "解出来的字里带唤醒词才算叫它，没带就当没听见。",
+        ]
+        for i, line in enumerate(lines):
+            painter.drawText(
+                QRectF(PAGE_PAD + 18, ROW_TOP + 42 + i * 22, width - 36, 20),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                line,
+            )
+
+        # 六条配置
+        top = self._rows_top()
+        centered = (WAKE_ROW_H - 24) / 2
+        rows = [
+            ("wake word", "唤醒词", "说完这个词它才醒，改完立刻生效"),
+            ("wake key", "唤醒键", "点右边绑个组合键，按下即唤出"),
+        ] + list(WAKE_ITEMS)
+        for i, (key, name, desc) in enumerate(rows):
+            row_top = top + i * WAKE_ROW_H
+            # 右边控件的宽度不一样，文字得让开最宽的那个
+            right = (
+                WAKE_WORD_W
+                if key == "wake word"
+                else (HOTKEY_W if key == "wake key" else TOGGLE_W)
+            )
+            painter.setFont(label_font)
+            painter.setPen(QColor(ROW_LABEL_COLOR))
+            painter.drawText(
+                QRectF(PAGE_PAD, row_top + (10 if desc else centered), width - right - 24, 24),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                name,
+            )
+            if desc:
+                painter.setFont(desc_font)
+                painter.setPen(QColor(ROW_DESC_COLOR))
+                painter.drawText(
+                    QRectF(PAGE_PAD, row_top + 34, width - right - 24, 20),
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    desc,
+                )
+
+
+class AppearancePage(BasePage):
+    """外观页：四个主题，卡片本身就把效果画出来，不用点进去才知道长什么样。
+
+    卡片是页面自己画的（不是子控件），这样切页时的缩放、飘升对它一样生效，
+    不然卡片会像贴纸一样浮在动画外面。唯一真正的子控件是"选择视频"按钮。
+    """
+
+    def __init__(self, parent, cfg, on_change):
+        super().__init__(parent, "外观")
+        self._cfg = cfg
+        self._on_change = on_change
+        self._hover = -1
+        self.setMouseTracking(True)
+
+        self._pick = QPushButton("选择视频", self)
+        self._pick.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._pick.setFont(QFont(TEXT_FAMILY, 9))
+        self._pick.setStyleSheet(
+            "QPushButton{background:rgba(255,255,255,14);border:1px solid rgba(255,255,255,28);"
+            "border-radius:8px;color:#DEE8F0;padding:4px 10px;}"
+            "QPushButton:hover{background:rgba(255,255,255,26);border:1px solid rgba(74,227,138,140);}"
+            "QPushButton:pressed{background:rgba(74,227,138,60);}"
+        )
+        self._pick.clicked.connect(self._choose_video)
+        self._movers["theme video"] = (self._pick, 0, 0, 96, THEME_PATH_H)
+
+        self._relayout()
+        self._refresh()
+
+    # ---------------- 写入 ----------------
+    def _choose_video(self):
+        start = self._cfg.get("theme video") or ""
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选一个视频当背景", start, "视频 (*.mp4 *.mov *.m4v *.mkv *.webm *.avi)"
+        )
+        if not path:
+            return
+        self._cfg["theme video"] = path
+        self._cfg["theme"] = "自定义 MP4"
+        self._on_change("theme video", path)
+        self.update()
+
+    def _set_theme(self, name):
+        self._cfg["theme"] = name
+        self._on_change("theme", name)
+        self._refresh()
+        self.update()
+
+    def _refresh(self):
+        """只有选中"自定义 MP4"时，选文件那行才有意义。"""
+        active = self._cfg.get("theme", "默认") == "自定义 MP4"
+        self._pick.setEnabled(active)
+        self._pick.setVisible(active)
+
+    # ---------------- 命中测试 ----------------
+    def _card_rect(self, index):
+        top = ROW_TOP + index * (THEME_CARD_H + THEME_GAP)
+        return QRectF(PAGE_PAD, top, self._content_width(), THEME_CARD_H)
+
+    def _to_content(self, pos):
+        """把窗口坐标反算回内容坐标：动画期间页面被缩放、位移过，不做这步点不准。"""
+        px, py = self.width() / 2, self.height() / 2
+        s = self._depth or 1.0
+        return QPointF(
+            (pos.x() - self._shift_x - px) / s + px,
+            (pos.y() - self._rise - py) / s + py,
+        )
+
+    def _index_at(self, pos):
+        point = self._to_content(pos)
+        for i in range(len(THEMES)):
+            if self._card_rect(i).contains(point):
+                return i
+        return -1
+
+    def mouseMoveEvent(self, event):
+        index = self._index_at(event.position())
+        if index != self._hover:
+            self._hover = index
+            self.update()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        if self._hover != -1:
+            self._hover = -1
+            self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            index = self._index_at(event.position())
+            if index >= 0:
+                self._set_theme(THEMES[index][0])
+        super().mousePressEvent(event)
+
+    # ---------------- 布局 ----------------
+    def _relayout(self):
+        width = self._content_width()
+        y = ROW_TOP + len(THEMES) * (THEME_CARD_H + THEME_GAP) + THEME_PATH_TOP_GAP
+        self._movers["theme video"] = (
+            self._pick,
+            PAGE_PAD + width - 96,
+            y - 2,
+            96,
+            THEME_PATH_H,
+        )
+        super()._relayout()
+
+    # ---------------- 绘制 ----------------
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        self._begin_paint(painter)
+        self._paint_title(painter)
+
+        current = self._cfg.get("theme", "默认")
+        label_font = QFont(TEXT_FAMILY, ROW_LABEL_PT)
+        desc_font = QFont(TEXT_FAMILY, ROW_DESC_PT)
+
+        for i, (name, desc) in enumerate(THEMES):
+            card = self._card_rect(i)
+            picked = name == current
+            hovered = i == self._hover
+
+            if picked:
+                painter.setPen(QPen(QColor(255, 255, 255, 70), 1.2))
+                painter.setBrush(QColor(255, 255, 255, 20))
+            else:
+                painter.setPen(QPen(QColor(255, 255, 255, 40 if hovered else 18), 1))
+                painter.setBrush(QColor(255, 255, 255, 14 if hovered else 6))
+            painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), 14, 14)
+
+            preview = QRectF(
+                card.x() + 14,
+                card.center().y() - THEME_PREVIEW / 2,
+                THEME_PREVIEW,
+                THEME_PREVIEW,
+            )
+            self._paint_preview(painter, preview, i, picked)
+
+            painter.setFont(label_font)
+            painter.setPen(QColor(238, 245, 250) if picked else QColor(210, 220, 228))
+            painter.drawText(
+                QRectF(preview.right() + 16, card.y() + 20, card.width() - 150, 22),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                name,
+            )
+            painter.setFont(desc_font)
+            painter.setPen(QColor(148, 162, 175) if picked else QColor(ROW_DESC_COLOR))
+            painter.drawText(
+                QRectF(preview.right() + 16, card.y() + 44, card.width() - 150, 20),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                desc,
+            )
+
+            # 已选中的那个，右边描一个小对勾
+            if picked:
+                cx, cy = card.right() - 26, card.center().y()
+                pen = QPen(QColor(74, 227, 138, 235), 1.8)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                painter.setPen(pen)
+                painter.drawLine(QPointF(cx - 5, cy), QPointF(cx - 1, cy + 4))
+                painter.drawLine(QPointF(cx - 1, cy + 4), QPointF(cx + 6, cy - 5))
+
+        # 视频路径那行：没选主题时整行淡下去，但还留着，用户知道有这么个东西
+        active = current == "自定义 MP4"
+        path = self._cfg.get("theme video") or "还没选视频"
+        painter.setFont(QFont(TEXT_FAMILY, ROW_LABEL_PT))
+        color = QColor(ROW_LABEL_COLOR) if active else QColor(ROW_LABEL_COLOR)
+        if not active:
+            color.setAlpha(110)
+        painter.setPen(color)
+        y = ROW_TOP + len(THEMES) * (THEME_CARD_H + THEME_GAP) + THEME_PATH_TOP_GAP
+        painter.drawText(
+            QRectF(PAGE_PAD, y, self._content_width() - 116, THEME_PATH_H),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            "视频文件",
+        )
+
+        painter.setFont(desc_font)
+        dim = QColor(148, 162, 175, 235 if active else 120)
+        painter.setPen(dim)
+        painter.drawText(
+            QRectF(PAGE_PAD, y + THEME_PATH_H + 2, self._content_width(), 20),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            path,
+        )
+
+    def _paint_preview(self, painter, rect, index, picked):
+        """卡片里那个小样：跟主窗口里真正画的是同一套形状，缩到 56 像素。"""
+        painter.save()
+        painter.setClipRect(rect)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(12, 15, 19))
+        painter.drawRoundedRect(rect, 9, 9)
+
+        center = rect.center()
+        core = rect.width() * 0.13
+
+        if index == 0:  # 默认：绿核 + 一圈圆润的瓣
+            painter.setBrush(QColor(74, 227, 138))
+            painter.drawEllipse(center, core, core)
+            painter.setBrush(QColor(74, 227, 138, 165))
+            for k in range(9):
+                self._blade(painter, center, k * 40.0, rect.width() * 0.24, rect.width() * 0.13, rect.width() * 0.10)
+        elif index == 1:  # 桃花：粉核 + 五片花瓣
+            painter.setBrush(QColor(255, 214, 226))
+            painter.drawEllipse(center, core, core)
+            painter.setBrush(QColor(255, 170, 200, 175))
+            for k in range(5):
+                self._blade(painter, center, k * 72.0 - 90, rect.width() * 0.22, rect.width() * 0.17, rect.width() * 0.15)
+        elif index == 2:  # 波浪：三圈水波
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            for k in range(3):
+                r = rect.width() * (0.15 + k * 0.09)
+                pen = QPen(QColor(110, 226, 255, 210 - k * 55), 1.4)
+                painter.setPen(pen)
+                path = QPainterPath()
+                for s in range(0, 121):
+                    a = s / 120 * 6.28318
+                    rr = r + rect.width() * 0.018 * math.sin(a * 5 + k * 1.2)
+                    pt = QPointF(center.x() + math.cos(a) * rr, center.y() + math.sin(a) * rr)
+                    path.moveTo(pt) if s == 0 else path.lineTo(pt)
+                painter.drawPath(path)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(150, 233, 255))
+            painter.drawEllipse(center, core * 0.8, core * 0.8)
+        else:  # 自定义 MP4：一个视频框 + 播放三角
+            frame = QRectF(rect.x() + 8, rect.y() + 12, rect.width() - 16, rect.height() - 24)
+            painter.setBrush(QColor(255, 255, 255, 18))
+            painter.setPen(QPen(QColor(255, 255, 255, 60), 1))
+            painter.drawRoundedRect(frame, 5, 5)
+            tri = QPainterPath()
+            tri.moveTo(frame.center().x() - 4, frame.center().y() - 6)
+            tri.lineTo(frame.center().x() + 6, frame.center().y())
+            tri.lineTo(frame.center().x() - 4, frame.center().y() + 6)
+            tri.closeSubpath()
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(246, 250, 253, 220))
+            painter.drawPath(tri)
+
+        if picked:
+            painter.setPen(QPen(QColor(74, 227, 138, 90), 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect, 9, 9)
+        painter.restore()
+
+    @staticmethod
+    def _blade(painter, center, angle, inner, length, width):
+        """一片圆润的三角瓣：三个角全被二次曲线磨圆，看着像"胶囊尖"。
+
+        inner 是根部离圆心的距离——故意留出空隙，花瓣才不会和核粘成一坨刺球。
+        """
+        painter.save()
+        painter.translate(center)
+        painter.rotate(angle)
+        painter.translate(inner, 0)
+        path = QPainterPath()
+        path.moveTo(length, 0)
+        path.quadTo(length * 0.38, width * 0.60, 0.0, width * 0.50)
+        path.quadTo(-length * 0.28, 0, 0.0, -width * 0.50)
+        path.quadTo(length * 0.38, -width * 0.60, length, 0)
+        painter.drawPath(path)
+        painter.restore()
+
+
 class SettingsWindow(QWidget):
     def __init__(self):
         super().__init__()
@@ -1729,6 +2757,9 @@ class SettingsWindow(QWidget):
                 master_key="tools enabled",
                 note="以上工具由 AI 自己判断要不要用：如果您的 AI 支持，就可以调用。",
             ),
+            4: AdvancedPage(self, self._cfg, self._apply_setting),
+            5: WakePage(self, self._cfg, self._apply_setting),
+            6: AppearancePage(self, self._cfg, self._apply_setting),
         }
         for page in self._pages.values():
             page.hide()
@@ -1878,6 +2909,22 @@ class SettingsWindow(QWidget):
         """关闭：整窗淡到透明再退，别硬切。"""
         self._fade_then(self.close, CLOSE_FADE_MS)
 
+    def closeEvent(self, event):
+        """关窗收尾：后台线程先安顿好再让窗口走。
+
+        不加这一步，探测/下载线程会跟着页面一起被 Qt 销毁，
+        控制台就冒出那句 "QThread: Destroyed while thread is still running"。
+        """
+        for page in self._pages.values():
+            stop = getattr(page, "shutdown", None)
+            if stop is None:
+                continue
+            try:
+                stop()
+            except Exception as exc:
+                print("[线程] 收尾失败：", exc)
+        super().closeEvent(event)
+
     def _fade_minimize(self):
         """最小化：一样先淡掉，躺下之后再把自己复位成不透明，唤回来才看得见。"""
         def after():
@@ -1979,6 +3026,16 @@ class SettingsWindow(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(border, 1.2))
             painter.drawPath(path)
+
+
+# 高级页里改过的常量在这里覆盖回来（只影响运行期，源码不动）
+try:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))  # 从别处启动也能找到 params.py
+    import params as _params
+
+    _params.apply(globals())
+except Exception as _exc:  # 没这个文件、配置坏了，都不该拦住设置窗
+    print("[参数] 覆盖跳过：", _exc)
 
 
 def main():

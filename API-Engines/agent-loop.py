@@ -20,7 +20,7 @@ _spec = importlib.util.spec_from_file_location("ae_tools_registry", HERE / "tool
 registry = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(registry)
 
-MAX_TURNS = 4  # 问几轮；工具调完还不收口就放弃，免得死循环烧钱
+MAX_TURNS = 10  # 问几轮；工具调完还不收口就放弃，免得死循环烧钱
 
 
 def run(prompt, name, api_key, model, base_url, timeout=60, max_turns=MAX_TURNS):

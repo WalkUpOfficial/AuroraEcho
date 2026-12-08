@@ -32,6 +32,7 @@ ORDER = [
     "write-file.py",
     "clipboard.py",
     "run-command.py",
+    "surface.py",
 ]
 
 _cache = {}

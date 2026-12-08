@@ -7,10 +7,16 @@
 """
 
 import json
+import math
+import importlib.util
+import re
 import subprocess
+import shutil
 import sys
 import tempfile
+import threading
 import time
+import urllib.request
 from pathlib import Path
 import System32
 import os
@@ -24,6 +30,7 @@ from PyQt6.QtCore import (
     Qt,
     QThread,
     QTimer,
+    QUrl,
     pyqtSignal,
 )
 from PyQt6.QtGui import (
@@ -31,6 +38,7 @@ from PyQt6.QtGui import (
     QColor,
     QConicalGradient,
     QFont,
+    QImage,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -38,10 +46,12 @@ from PyQt6.QtGui import (
     QPixmap,
     QRadialGradient,
 )
+from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PyQt6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -52,16 +62,55 @@ WINDOW_HEIGHT = 500
 CORNER = 20
 LOADING_OPACITY = 0.5  # 加载阶段半透明，能透出桌面，一眼看出"还在准备"
 REST_OPACITY = 1.0  # 加载完成 / 从托盘唤回后的正常不透明度
-FADE_MS = 600  # 开场淡入：1.0 → 0.5，唤回时 0 → 1.0 也用这个时长
+FADE_IN_MS = 420  # 窗口第一次出现在屏幕上：0 → 1 淡上来
+START_HOLD_MS = 1000  # 淡满之后先停一秒，让人看清这是什么，再压到 0.5
+FADE_MS = 600  # 开场收尾：1.0 → 0.5，唤回时 0 → 1.0 也用这个时长
 FADE_OUT_MS = 320  # 藏进托盘前淡出：→ 0
 HIDE_DELAY_MS = 500  # 加载完成后停多久开始淡出，改成 0 就是立刻收
+ANSWER_BASE_MS = 2400  # 答完至少留这么久再收窗口，够看清第一行
+ANSWER_PER_CHAR_MS = 45  # 回答每多一个字多留一点，长的多给时间
+ANSWER_MAX_MS = 12000  # 再长也不超过这个，别一直杵在屏幕上
+INPUT_H = 38  # 窗口底下那个打字框的高度（动画条目"输入框渐变动画"就是它）
 
 MODEL = "qwen3:8b"  # 和 API-Engines/Ollama-ai-engine.py 用同一个模型
 WARM_PROMPT = "你好！请说中文！"
 
 # 启动配置：跟着脚本走，不管从哪个目录启动都能找到
-CONFIG_PATH = Path(__file__).resolve().with_name("config") / "startup" / "AuroraEcho.json"
-SETTINGS_PATH = Path(__file__).resolve().with_name("AuroraEcho-Settings.py")
+APP_DIR = Path(__file__).resolve().parent
+CONFIG_PATH = APP_DIR / "config" / "startup" / "AuroraEcho.json"
+SETTINGS_PATH = APP_DIR / "AuroraEcho-Settings.py"
+VOICE_DIR = APP_DIR / "API-Engines" / "voice"
+SOUND_DIR = APP_DIR / "assets" / "sound"
+
+# 退出时还在跑的线程寄存在这儿：只要引用还在，解释器就不会提前回收它们
+ORPHANS = []
+
+def load_module(path, name):
+    """按路径加载一个模块：voice 下面那些文件带减号、又不是包，只能这么引。"""
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def play_sound(filename, volume="65%"):
+    """响一声，不挡路。
+
+    mp3 交给 System32 那套（pygame 播，自己起线程，音量还能压一点）；
+    wav 还是走 winsound。文件不在就当没这回事，音效永远不该让程序停住。
+    """
+    path = SOUND_DIR / filename
+    if not path.exists():
+        return
+    try:
+        if path.suffix.lower() == ".mp3":
+            System32.mpv.mp3.sound_music(str(path), volume)
+            return
+        import winsound
+
+        winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC)
+    except Exception as exc:
+        print("[音效] 播放失败：", exc)
 
 DEFAULT_CONFIG = {
     "start with Settings": True,  # 加载完自动打开设置窗口
@@ -73,6 +122,16 @@ DEFAULT_CONFIG = {
     "auto start": False,  # 开机自启（由设置窗口写注册表）
     "stay in tray": True,  # 加载完藏进托盘常驻
     "animation": True,  # 动画总开关（设置窗口里那个）
+    "animate input": True,  # 窗口底下那个打字框滑出来的动画
+    "auto hide after answer": True,  # 答完自动收起窗口（鼠标停着/正在打字就先不收）
+    # 外观：主题那页选的是哪一套
+    "theme": "默认",
+    "theme video": "",
+    # 唤出：有没有声音、叫醒时响不响
+    "wake sound": True,
+    "wake chime": True,
+    "wake popup": True,
+    "ai provider": "Ollama（离线）",
 }
 
 
@@ -96,15 +155,21 @@ def load_config():
         print("[配置] 顶层不是对象，用默认值")
         return cfg
 
-    for key, default in DEFAULT_CONFIG.items():
-        if key not in raw:
+    for key, value in raw.items():
+        if key not in DEFAULT_CONFIG:
+            # 配置里新加的键（wake key、hotkey、权限那一堆）一律原样留着。
+            # 以前这里只遍历默认表的键，等于把设置窗写进去的组合全丢了——
+            # 快捷键"按了没反应"就是这么来的：读的时候就没了。
+            cfg[key] = value
             continue
-        value = raw[key]
+        default = DEFAULT_CONFIG[key]
         if isinstance(default, bool):
             if isinstance(value, bool):
                 cfg[key] = value
             else:
                 print(f"[配置] {key} 需要 true/false，收到 {value!r}，忽略")
+        elif isinstance(value, (dict, list)):
+            cfg[key] = value  # params 这种整块留着，别 str() 成一坨
         else:
             cfg[key] = str(value)
     return cfg
@@ -115,10 +180,29 @@ COLOR_READY = "#7CF7D0"
 COLOR_WARN = "#F0B36B"
 STATUS_PT = 13  # "正在加载"的字号
 
+# ---------------- 外观那个圆 ----------------
+ORB_TICK_MS = 10  # 10ms 一帧，蠕动才跟得上声音
+ORB_BLADES = 14  # 默认主题外面那圈瓣的数量
+ORB_CORE = 0.26  # 实心核半径 = R × 这个
+ORB_HALO = 1.16  # 外层柔光半径 = R × 这个
+ORB_LEVEL_TAU = 0.16  # 音量平滑用的时间常数（秒），越小越灵敏也越抖
+GREEN_CORE = QColor(74, 227, 138)
+PEACH_CORE = QColor(255, 216, 227)
+WAVE_CORE = QColor(150, 233, 255)
+
 
 # ---------------- 动画驱动 ----------------
-ANIM_HZ = 180  # 目标刷新率：Qt 自带动画定时器只有 ~60Hz，曲线会被切成台阶
+ANIM_HZ = 240  # 目标刷新率：Qt 自带动画定时器只有 ~60Hz，曲线会被切成台阶
 ANIM_TICK_MS = 5  # 定时器间隔（毫秒）；真正的进度按经过的真实时间算，所以不受抖动影响
+
+# 高级页里改过的常量在这里覆盖回来（只影响运行期，源码不动）
+try:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))  # 从别处启动也能找到 params.py
+    import params as _params
+
+    _params.apply(globals())
+except Exception as _exc:  # 没这个文件、配置坏了，都不该拦住启动
+    print("[参数] 覆盖跳过：", _exc)
 
 
 class Motion(QObject):
@@ -204,6 +288,19 @@ class SteamRing(QWidget):
         """加载结束：停止自转，圆弧补成整圈。"""
         self._done = True
 
+    def spin(self):
+        """重新转起来：从"完成"的满圈退回半截发光，表示又在忙了。
+
+        每次提问都要先转起来，不然"正在思考"只有一行字，看着像卡住了。
+        """
+        self._done = False
+        self._solid = 0.0
+        self._span = 300.0
+        self._last = None
+        if not self._timer.isActive():
+            self._timer.start()
+        self.update()
+
     def _tick(self):
         now = time.perf_counter()
         dt = ANIM_TICK_MS / 1000 if self._last is None else min(now - self._last, 0.1)
@@ -249,6 +346,434 @@ class SteamRing(QWidget):
             painter.setPen(pen)
             painter.drawArc(arc, 90 * 16, int(self._span * 16))
         painter.end()
+
+
+# ---------------- 全局快捷键 ----------------
+# 用系统的 RegisterHotKey，而不是自己 hook 键盘：前者只在自己按到那个组合时
+# 才被叫醒，不截别人的按键，也不需要管理员权限。
+MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN = 0x0001, 0x0002, 0x0004, 0x0008
+MOD_NOREPEAT = 0x4000
+WM_HOTKEY = 0x0312
+WM_QUIT = 0x0012
+
+HOTKEY_MODS = {
+    "ctrl": MOD_CONTROL,
+    "control": MOD_CONTROL,
+    "alt": MOD_ALT,
+    "shift": MOD_SHIFT,
+    "win": MOD_WIN,
+}
+
+HOTKEY_KEYS = {
+    "space": 0x20,
+    "enter": 0x0D,
+    "return": 0x0D,
+    "tab": 0x09,
+    "esc": 0x1B,
+    "escape": 0x1B,
+    "backspace": 0x08,
+    "insert": 0x2D,
+    "delete": 0x2E,
+    "home": 0x24,
+    "end": 0x23,
+    "pageup": 0x21,
+    "pagedown": 0x22,
+    "up": 0x26,
+    "down": 0x28,
+    "left": 0x25,
+    "right": 0x27,
+    "-": 0xBD,
+    "=": 0xBB,
+    "[": 0xDB,
+    "]": 0xDD,
+    ";": 0xBA,
+    "'": 0xDE,
+    ",": 0xBC,
+    ".": 0xBE,
+    "/": 0xBF,
+    "\\": 0xDC,
+    "`": 0xC0,
+}
+
+
+def parse_hotkey(text):
+    """把 "Ctrl+Alt+Space" 拆成 (修饰键位, 虚拟键码)；拆不出来返回 (None, None)。
+
+    设置里存的是人看的字符串，系统要的是两个整数，这一层只管翻译。
+    """
+    if not text:
+        return None, None
+    parts = [p.strip() for p in str(text).split("+") if p.strip()]
+    if len(parts) < 2:
+        return None, None  # 至少要一个修饰键，单键不捕获，免得把正常打字吃掉
+
+    mods = 0
+    for part in parts[:-1]:
+        bit = HOTKEY_MODS.get(part.lower())
+        if bit is None:
+            return None, None
+        mods |= bit
+
+    key = parts[-1]
+    vk = HOTKEY_KEYS.get(key.lower())
+    if vk is None and len(key) == 1:
+        char = key.upper()
+        if char.isdigit() or ("A" <= char <= "Z"):
+            vk = ord(char)
+    if vk is None and key.upper().startswith("F") and key[1:].isdigit():
+        number = int(key[1:])
+        if 1 <= number <= 24:
+            vk = 0x70 + number - 1
+    if vk is None:
+        return None, None
+    return mods | MOD_NOREPEAT, vk
+
+
+class HotkeyListener(QThread):
+    """一条快捷键一条线程：RegisterHotKey 绑的是线程，消息循环也得在这个线程里跑。"""
+
+    fired = pyqtSignal()
+    failed = pyqtSignal(str)  # 注册不上时把组合抛出来，界面得让人看见
+
+    def __init__(self, parent, spec):
+        super().__init__(parent)
+        self._spec = spec
+        self._tid = 0
+        self._stopping = False  # 停不停，只看这个旗子；WM_QUIT 只是来把它踢醒
+
+    def run(self):
+        if sys.platform != "win32" or self._stopping:
+            return
+        import ctypes
+        from ctypes import wintypes
+
+        mods, vk = parse_hotkey(self._spec)
+        if mods is None:
+            print("[快捷键] 这个组合不认：", self._spec)
+            self.failed.emit(self._spec)
+            return
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+
+        # 先把消息队列建出来再记 tid。顺序反过来会出大问题：
+        # 线程刚起、还没进 GetMessage 时 PostThreadMessage 发来的 WM_QUIT 会被丢掉，
+        # 于是 stop() 之后这条线程还杵在那儿，最后 Python 回收对象时报
+        # "QThread: Destroyed while thread '' is still running"。
+        probe = wintypes.MSG()
+        user32.PeekMessageW(ctypes.byref(probe), None, 0, 0, 0)
+        self._tid = kernel32.GetCurrentThreadId()
+        if self._stopping:
+            self._tid = 0
+            return
+
+        if not user32.RegisterHotKey(None, 1, mods, vk):
+            print(f"[快捷键] {self._spec} 注册失败：可能被别的程序占了，或权限不够")
+            self._tid = 0
+            self.failed.emit(self._spec)
+            return
+        print("[快捷键] 已注册", self._spec)
+
+        msg = wintypes.MSG()
+        try:
+            while not self._stopping and user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == WM_HOTKEY:
+                    self.fired.emit()
+                if self._stopping:
+                    break
+        finally:
+            user32.UnregisterHotKey(None, 1)
+
+    def stop(self):
+        """先立旗子，再发 WM_QUIT 把 GetMessage 踢醒——跨线程不能直接 Unregister。"""
+        self._stopping = True
+        if not self._tid or sys.platform != "win32":
+            return
+        import ctypes
+
+        ctypes.windll.user32.PostThreadMessageW(self._tid, WM_QUIT, 0, 0)
+
+
+def blade(painter, center, angle, inner, length, width):
+    """一片圆润的三角瓣：三个角都被二次曲线磨圆，像"胶囊尖"。
+
+    inner 是根部离圆心的距离，故意留空——瓣要各自飘在核外面，
+    不能和核连成一整块，不然就是一颗刺球，不是极光。
+    """
+    painter.save()
+    painter.translate(center)
+    painter.rotate(angle)
+    painter.translate(inner, 0)
+    path = QPainterPath()
+    path.moveTo(length, 0)
+    path.quadTo(length * 0.38, width * 0.60, 0.0, width * 0.50)
+    path.quadTo(-length * 0.28, 0, 0.0, -width * 0.50)
+    path.quadTo(length * 0.38, -width * 0.60, length, 0)
+    painter.drawPath(path)
+    painter.restore()
+
+
+class OrbView(QWidget):
+    """外观：中间一颗实心核，外面一圈瓣，听到声音就蠕动。
+
+    四套主题是同一副骨架换画法：
+      默认      绿核 + 一圈圆润的三角瓣，各自飘着、不连底
+      桃花      粉核 + 张开的花瓣，另外一直往下飘落花
+      波浪      一圈一圈的水波，声音越大浪越高
+      自定义 MP4 把视频铺在下面，圆核浮在上面
+    """
+
+    def __init__(self, parent, cfg):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setMinimumSize(180, 160)
+        self._theme = cfg.get("theme") or "默认"
+        self._level = 0.0  # 麦克风的目标音量
+        self._smooth = 0.0  # 平滑后的音量：直接拿原始值会一跳一跳
+        self._phase = 0.0  # 内部时钟，蠕动和旋转都靠它
+        self._last = time.perf_counter()
+        self._frame = None  # 自定义 MP4 当前的画面
+        self._player = None
+        self._video_note = ""
+        self._falling = [
+            {
+                "x": (i * 0.37) % 1.0,
+                "y": (i * 0.23) % 1.0,
+                "speed": 0.05 + (i % 5) * 0.013,
+                "sway": 0.6 + (i % 4) * 0.35,
+                "size": 3.0 + (i % 3) * 1.4,
+                "spin": (i % 7) * 0.5,
+            }
+            for i in range(14)
+        ]
+        self.load_theme(self._theme, cfg.get("theme video") or "")
+
+        self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.setInterval(ORB_TICK_MS)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    # ---------------- 外部接口 ----------------
+    def set_level(self, value):
+        """耳朵每 0.25 秒报一次音量，这里只存目标值，渲染时自己追。"""
+        self._level = max(0.0, min(1.0, float(value or 0)))
+
+    def load_theme(self, name, video=""):
+        self._theme = name or "默认"
+        if self._theme == "自定义 MP4":
+            self._load_video(video)
+        elif self._player is not None:
+            self._player.stop()
+            self._player = None
+            self._frame = None
+        self.update()
+
+    def _load_video(self, path):
+        """视频只当背景，不吃声音；文件没了就退回一张提示卡，不空着。"""
+        self._frame = None
+        if not path:
+            self._video_note = "还没选视频：设置 → 外观 → 选择视频"
+            return
+        if not Path(path).exists():
+            self._video_note = "视频文件找不到了"
+            return
+        self._video_note = ""
+        player = QMediaPlayer(self)
+        audio = QAudioOutput(self)
+        audio.setMuted(True)  # 背景视频不发声，声音只留给唤醒和回答
+        player.setAudioOutput(audio)
+        sink = QVideoSink(self)
+        player.setVideoSink(sink)
+        sink.videoFrameChanged.connect(self._on_frame)
+        player.setLoops(QMediaPlayer.Loops.Infinite)
+        player.setSource(QUrl.fromLocalFile(path))
+        player.play()
+        self._player = player
+
+    def _on_frame(self, frame):
+        if frame is not None and frame.isValid():
+            self._frame = frame.toImage()
+            self.update()
+
+    # ---------------- 时钟 ----------------
+    def _tick(self):
+        now = time.perf_counter()
+        dt = min(0.1, now - self._last)  # 卡了一下也别让相位跳一大步
+        self._last = now
+
+        # 音量追目标值：声音一起来它就鼓，安静了就慢慢收
+        k = min(1.0, dt / ORB_LEVEL_TAU)
+        self._smooth += (self._level - self._smooth) * k
+        if self._smooth < 0.002:
+            self._smooth = 0.0
+
+        self._phase += dt * (0.7 + self._smooth * 5.5)
+        for p in self._falling:
+            p["y"] += p["speed"] * dt * (1.0 + self._smooth)
+            if p["y"] > 1.06:
+                p["y"] = -0.06
+                p["x"] = (p["x"] + 0.41) % 1.0
+        self.update()
+
+    # ---------------- 绘制 ----------------
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        rect = QRectF(self.rect())
+        side = min(rect.width(), rect.height())
+        center = rect.center()
+        radius = side * 0.38
+
+        if self._theme == "桃花":
+            self._paint_peach(painter, center, radius)
+        elif self._theme == "波浪":
+            self._paint_wave(painter, center, radius)
+        elif self._theme == "自定义 MP4":
+            self._paint_video(painter, rect, center, radius)
+        else:
+            self._paint_default(painter, center, radius)
+        painter.end()
+
+    def _halo(self, painter, center, radius, color):
+        """核外面那层柔光：有没有它，差别就是"一块色块"和"一个在发光的东西"。"""
+        halo = QRadialGradient(center, radius * ORB_HALO)
+        alpha = 50 + int(75 * self._smooth)
+        halo.setColorAt(0.0, QColor(color.red(), color.green(), color.blue(), alpha))
+        halo.setColorAt(0.55, QColor(color.red(), color.green(), color.blue(), alpha // 3))
+        halo.setColorAt(1.0, QColor(color.red(), color.green(), color.blue(), 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(halo)
+        painter.drawEllipse(center, radius * ORB_HALO, radius * ORB_HALO)
+
+    def _core(self, painter, center, radius, color):
+        grad = QRadialGradient(
+            QPointF(center.x() - radius * 0.04, center.y() - radius * 0.05), radius * 0.32
+        )
+        grad.setColorAt(0.0, color.lighter(135))
+        grad.setColorAt(1.0, color)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(grad)
+        painter.drawEllipse(center, radius * ORB_CORE, radius * ORB_CORE)
+
+    def _paint_default(self, painter, center, radius):
+        lv = self._smooth
+        self._halo(painter, center, radius, GREEN_CORE)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        for i in range(ORB_BLADES):
+            wobble = math.sin(self._phase * 1.9 + i * 0.83)
+            angle = i * 360.0 / ORB_BLADES + self._phase * 8.0
+            inner = radius * (0.52 + 0.035 * wobble) + radius * 0.10 * lv
+            length = radius * (0.24 + 0.10 * lv + 0.05 * wobble)
+            width = radius * (0.19 + 0.035 * wobble)
+            alpha = int(70 + 60 * (0.5 + 0.5 * wobble) + 60 * lv)
+            painter.setBrush(QColor(74, 227, 138, min(235, alpha)))
+            blade(painter, center, angle, inner, length, width)
+
+        # 核外面一圈很淡的环，把核和瓣隔开，不然看着是散的
+        ring = QColor(124, 247, 208, 60 + int(60 * lv))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(ring, 1.4))
+        painter.drawEllipse(center, radius * 0.40, radius * 0.40)
+
+        self._core(painter, center, radius, GREEN_CORE)
+
+    def _paint_peach(self, painter, center, radius):
+        lv = self._smooth
+        self._halo(painter, center, radius, QColor(255, 170, 200))
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        for i in range(6):  # 六片主瓣，张开一点，像一朵正面朝人的桃花
+            wobble = math.sin(self._phase * 1.3 + i * 1.05)
+            angle = i * 60.0 + self._phase * 4.0
+            inner = radius * (0.30 + 0.02 * wobble)
+            length = radius * (0.46 + 0.09 * lv + 0.04 * wobble)
+            width = radius * (0.34 + 0.05 * wobble)
+            alpha = int(165 + 60 * lv)
+            painter.setBrush(QColor(255, 156, 190, min(232, alpha)))
+            blade(painter, center, angle, inner, length, width)
+
+        # 落花：一直往下飘，飘出底就从上头再来一片
+        rect = QRectF(self.rect())
+        for p in self._falling:
+            x = rect.x() + (p["x"] + math.sin(self._phase * p["sway"] + p["spin"]) * 0.02) * rect.width()
+            y = rect.y() + p["y"] * rect.height()
+            painter.save()
+            painter.translate(x, y)
+            painter.rotate(self._phase * 40 + p["spin"] * 60)
+            painter.setBrush(QColor(255, 196, 214, 130))
+            painter.drawEllipse(QPointF(0, 0), p["size"], p["size"] * 0.66)
+            painter.restore()
+
+        self._core(painter, center, radius, PEACH_CORE)
+
+    def _paint_wave(self, painter, center, radius):
+        """一圈一圈的水波：每个环单独一条闭合曲线，振幅跟着音量走。"""
+        lv = self._smooth
+        self._halo(painter, center, radius, QColor(91, 209, 255))
+
+        for k in range(6):
+            base = radius * (0.34 + k * 0.115)
+            amp = radius * (0.012 + 0.075 * lv) * (1.0 - k * 0.09)
+            alpha = int((150 - k * 18) * (0.55 + 0.45 * lv))
+            pen = QPen(QColor(120, 226, 255, max(25, alpha)), 1.5 if k else 2.0)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
+            path = QPainterPath()
+            for step in range(0, 145):
+                a = step / 144 * math.tau
+                wave = math.sin(a * 5 + self._phase * 2.4 - k * 0.8)
+                r = base + amp * wave
+                pt = QPointF(center.x() + math.cos(a) * r, center.y() + math.sin(a) * r)
+                path.moveTo(pt) if step == 0 else path.lineTo(pt)
+            painter.drawPath(path)
+
+        self._core(painter, center, radius, WAVE_CORE)
+
+    def _paint_video(self, painter, rect, center, radius):
+        """视频铺满这个控件（等比裁切），上面压一层暗，圆核才看得清。"""
+        if self._frame is not None:
+            image = self._frame
+            scale = max(rect.width() / image.width(), rect.height() / image.height())
+            size = QRectF(0, 0, image.width() * scale, image.height() * scale)
+            size.moveCenter(rect.center())
+            clip = QPainterPath()
+            clip.addRoundedRect(rect.adjusted(1, 1, -1, -1), 18, 18)
+            painter.setClipPath(clip)
+            painter.drawImage(size, image)
+            painter.setClipping(False)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(6, 10, 16, 96))
+            painter.drawPath(clip)
+
+        lv = self._smooth
+        self._halo(painter, center, radius, QColor(240, 248, 255))
+        painter.setPen(Qt.PenStyle.NoPen)
+        for i in range(8):
+            wobble = math.sin(self._phase * 1.6 + i * 1.0)
+            painter.setBrush(QColor(255, 255, 255, int(70 + 40 * (0.5 + 0.5 * wobble) + 40 * lv)))
+            blade(
+                painter,
+                center,
+                i * 45.0 + self._phase * 6.0,
+                radius * (0.50 + 0.03 * wobble),
+                radius * (0.22 + 0.08 * lv),
+                radius * 0.13,
+            )
+        self._core(painter, center, radius, QColor(214, 255, 232))
+
+        if self._frame is None:
+            painter.setFont(QFont("Microsoft YaHei UI", 9))
+            painter.setPen(QColor(210, 222, 232, 200))
+            painter.drawText(
+                rect.adjusted(0, 0, 0, -14),
+                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom,
+                self._video_note,
+            )
 
 
 class CloseButton(QWidget):
@@ -334,6 +859,57 @@ def make_tray_pixmap():
     return pix
 
 
+class AskField(QLineEdit):
+    """窗口底下那个打字框：不方便说话的时候就打在这里，Enter 送出去。
+
+    Esc 在这里只管自己：有字先清字，没字就放手（退回窗口处理），
+    不能一按 Esc 把整个窗口关了——那等于把正在打的半句话也扔了。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setPlaceholderText("不方便说话？在这儿打字，Enter 送出")
+        self.setClearButtonEnabled(True)
+        self.setFixedHeight(INPUT_H)
+        self.setStyleSheet(
+            "QLineEdit{"
+            "color:#DCE7F2;font-size:11pt;"
+            "background:rgba(255,255,255,12);"
+            "border:1px solid rgba(255,255,255,30);"
+            "border-radius:11px;padding:4px 12px;"
+            "selection-background-color:rgba(124,247,208,90);"
+            "}"
+            "QLineEdit:focus{border:1px solid rgba(124,247,208,120);"
+            "background:rgba(255,255,255,20);}"
+        )
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            if self.text():
+                self.clear()  # 先清这一句，别把整句连同窗口一起丢掉
+            else:
+                self.clearFocus()
+            return
+        super().keyPressEvent(event)
+
+
+class AskThread(QThread):
+    """把一句话丢给引擎去算：本地模型要好几秒，绝不能堵住界面线程。"""
+
+    done = pyqtSignal(str)
+
+    def __init__(self, parent, asker, text):
+        super().__init__(parent)
+        self._asker = asker
+        self._text = text
+
+    def run(self):
+        try:
+            self.done.emit(self._asker.ask(self._text))
+        except Exception as exc:
+            self.done.emit(f"（出错了：{exc}）")
+
+
 class LoadingThread(QThread):
     """"正在加载"背后真正在干的活：起托盘 + 预热模型。
 
@@ -378,6 +954,9 @@ class LoadingThread(QThread):
         return True
 
     def _warm_model(self):
+        if not str(self._window._cfg.get("ai provider") or "").startswith("Ollama"):
+            print("[预热] 当前不是本地 Ollama，跳过")
+            return True
         if not self._window._cfg.get("warm up ai", True):
             print("[预热] 配置关闭，跳过")
             return True
@@ -387,7 +966,7 @@ class LoadingThread(QThread):
             ollama.generate(
                 model=MODEL,
                 prompt=WARM_PROMPT,
-                keep_alive="30m",  # 点完这 30 分钟内模型留在显存里
+                keep_alive=-1,  # 常驻显存：问完一句不放，等程序退出再统一卸
                 options={"num_predict": 1},  # 只为触发加载，不必真生成一整段
             )
             return True
@@ -401,6 +980,13 @@ class AuroraEchoWindow(QWidget):
     tray_show = pyqtSignal()
     tray_settings = pyqtSignal()
     tray_quit = pyqtSignal()
+    # 耳朵在监听线程里跑，同样只能通过信号回主线程
+    voice_level = pyqtSignal(float)
+    voice_woke = pyqtSignal()
+    voice_heard = pyqtSignal(str)
+    voice_status = pyqtSignal(str)
+    voice_unclear = pyqtSignal()
+    answer_ready = pyqtSignal(str)
 
     def __init__(self, config=None):
         super().__init__()
@@ -417,20 +1003,42 @@ class AuroraEchoWindow(QWidget):
         self._loading_done = False
         self._hidden = False
         self._tray_ready = False
+        self._opacity_armed = False  # 开场那一秒是否已经开始数
 
         self.tray_show.connect(self._show_from_tray)
         self.tray_settings.connect(self._open_settings)
         self.tray_quit.connect(self._quit)
+        self.voice_level.connect(self._on_level)
+        self.voice_woke.connect(self._on_woke)
+        self.voice_heard.connect(self._on_heard)
+        self.voice_status.connect(self._on_voice_status)
+        self.voice_unclear.connect(self._on_unclear)
+        self.answer_ready.connect(self._show_answer)
+
+        self._asker = None
+        self._ask_thread = None
+        self._ear = None
+        self._hotkeys = {}
+        self._registry = None
+        self._quitting = False  # 收尾开始之后，迟到的回答不再往界面上贴
+
+        # 答完自动收窗口的计时器：每次提问/打字/鼠标进来都要掐掉重排
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.timeout.connect(self._auto_hide)
 
         self._build()
         self._center_on_screen()
         self._fade_to_rest()
+        self._start_voice()
+        self._start_hotkeys()
+        self._watch_config()
         self._start_loading()
 
     # ---------------- 界面 ----------------
     def _build(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(40, 22, 40, 44)
+        root.setContentsMargins(40, 22, 40, 36)
         root.setSpacing(0)
 
         top = QHBoxLayout()
@@ -439,17 +1047,19 @@ class AuroraEchoWindow(QWidget):
         top.addWidget(CloseButton(self))
         root.addLayout(top)
 
-        root.addStretch(5)
+        root.addStretch(2)
 
         title = QLabel("AuroraEcho", self)
-        title_font = QFont("Segoe UI", 24, QFont.Weight.Light)
+        title_font = QFont("Segoe UI", 20, QFont.Weight.Light)
         title_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 6)
         title.setFont(title_font)
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title.setStyleSheet("color:" + COLOR_TEXT + ";")
         root.addWidget(title)
 
-        root.addSpacing(48)
+        # 中间那个圆：声音一进来就蠕动，占掉中间所有空余高度
+        self._orb = OrbView(self, self._cfg)
+        root.addWidget(self._orb, 12)
 
         # "正在加载" + 环形进度条，整组水平居中
         row = QHBoxLayout()
@@ -466,7 +1076,31 @@ class AuroraEchoWindow(QWidget):
         row.addStretch(1)
         root.addLayout(row)
 
-        root.addStretch(6)
+        # 回答那块：平时高度 0，答完才撑开，不占位置
+        self._answer = QLabel("", self)
+        self._answer.setWordWrap(True)
+        self._answer.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._answer.setStyleSheet(
+            "color:#DCE7F2;font-size:10pt;"
+            "background:rgba(255,255,255,10);border-radius:10px;padding:8px 12px;"
+        )
+        self._answer.setMaximumHeight(96)
+        self._answer.hide()
+        root.addSpacing(10)
+        root.addWidget(self._answer)
+
+        # 打字框：实在不方便开口的时候用，位置就在窗口最底下。
+        # 开场"正在加载"那个窗口里不出现——那时候还没轮到提问，露个空框只会碍眼，
+        # 等真被叫出来（唤醒词 / 快捷键）才由 _reveal_input() 滑出来。
+        root.addSpacing(12)
+        self._input = AskField(self)
+        self._input.returnPressed.connect(self._send_typed)
+        self._input.textChanged.connect(self._cancel_auto_hide)
+        self._input.setFixedHeight(0)  # 平时是收起的，真正唤出时才展开
+        self._input.hide()  # 加载阶段连"占位"都不要，窗口上只能有加载状态
+        root.addWidget(self._input)
+
+        root.addStretch(1)
 
     # ---------------- 开场动效 ----------------
     def _animate_opacity(self, start, end, duration, on_finished=None):
@@ -488,12 +1122,70 @@ class AuroraEchoWindow(QWidget):
         ).start()
 
     def _fade_to_rest(self):
+        """开场：从全透明淡到满，停一秒，再慢慢压到 0.5 透出桌面。
+
+        直接从 0.5 蹦出来像"没加载好"；先实一下再退下去，
+        才像"东西在这儿，只是先退到后面"。
+        """
         if not self._cfg["start animation"]:
-            self.setWindowOpacity(LOADING_OPACITY)  # 关掉动效就直接以半透明出现，不淡入
+            self.setWindowOpacity(LOADING_OPACITY)  # 关掉动效就直接以半透明出现
             return
 
-        self.setWindowOpacity(1.0)
-        self._animate_opacity(1.0, LOADING_OPACITY, FADE_MS)
+        self.setWindowOpacity(0.0)  # 从全透明起步，等 show() 之后淡上来
+        self._opacity_armed = False  # 计时等真正 show() 那一刻再起，不是构造时
+
+    def showEvent(self, event):
+        """窗口第一次真的出现在屏幕上：从这里开始淡入，再数那一秒。
+
+        不能在 __init__ 里就排定时器——构造窗口要好几秒（托盘图标、System32 那堆导入），
+        等 app.exec() 跑起来时那一秒早就过去了，窗口一露脸就开始淡，等于没停。
+        """
+        super().showEvent(event)
+        if self._cfg.get("start animation") and not self._opacity_armed:
+            self._opacity_armed = True
+            self._animate_opacity(0.0, 1.0, FADE_IN_MS, self._hold_then_settle)
+
+    def _hold_then_settle(self):
+        """淡满之后停一秒，再把不透明度压到 LOADING_OPACITY。"""
+        def settle():
+            if not self.isVisible() or self._quitting:
+                return  # 这一秒里已经被收进托盘、或者已经在退出了，别再往回改透明度
+            self._animate_opacity(1.0, LOADING_OPACITY, FADE_MS)
+
+        QTimer.singleShot(START_HOLD_MS, settle)
+
+    def _reveal_input(self):
+        """打字框出场：从 0 高度滑到 INPUT_H。
+
+        不套 QGraphicsOpacityEffect——那会让输入框先画成一张图再贴上来，
+        光标闪烁就跟着一起糊了。改高度是几何变化，文字始终按原件渲染。
+
+        这里用 setFixedHeight 而不是 setMaximumHeight：AskField 自己定了
+        setFixedHeight(INPUT_H)，最小高度也锁在 38，只改上限的话布局按最小高度算，
+        框会稳稳地留在那儿——开场那个"正在加载"的窗就白收起来了。
+
+        加载没结束之前一律不给它高度：那个窗只该有"正在加载"和进度环，
+        摆一个能打字的框在那儿，像是模型已经就绪了。
+        """
+        if not self._loading_done:
+            self._input.setFixedHeight(0)
+            self._input.hide()
+            return
+        self._input.show()
+        if not self._cfg.get("animate input", True) or getattr(self, "_input_shown", False):
+            self._input.setFixedHeight(INPUT_H)
+            return
+        self._input_shown = True
+        prev = getattr(self, "_input_anim", None)
+        if prev is not None:
+            prev.stop()
+        self._input.setFixedHeight(0)
+        self._input_anim = Motion(
+            self,
+            lambda v: self._input.setFixedHeight(int(round(INPUT_H * v))),
+            FADE_IN_MS,
+            QEasingCurve.Type.OutCubic,
+        ).start()
 
     def _start_loading(self):
         """加载阶段：淡入、圆环已经转起来了，剩下的活全丢进线程。
@@ -505,6 +1197,393 @@ class AuroraEchoWindow(QWidget):
         self._loader.done.connect(self.finish_loading)
         self._loader.start()
 
+    # ---------------- 配置跟着设置窗走 ----------------
+    def _watch_config(self):
+        """设置窗是另一个进程，改完这边不会收到通知，只能看文件有没有动。
+
+        每 2 秒看一眼 mtime：改了就把外观、快捷键这些重新拾一遍。
+        不这么做的话，"换完快捷键按新的没反应"会一直是个坑。
+        """
+        self._cfg_stamp = self._config_stamp()
+        self._cfg_timer = QTimer(self)
+        self._cfg_timer.setInterval(2000)
+        self._cfg_timer.timeout.connect(self._poll_config)
+        self._cfg_timer.start()
+
+    @staticmethod
+    def _config_stamp():
+        try:
+            return CONFIG_PATH.stat().st_mtime_ns
+        except OSError:
+            return 0
+
+    def _poll_config(self):
+        stamp = self._config_stamp()
+        if stamp == self._cfg_stamp:
+            return
+        self._cfg_stamp = stamp
+        fresh = load_config()
+        theme_changed = fresh.get("theme") != self._cfg.get("theme") or (
+            fresh.get("theme video") != self._cfg.get("theme video")
+        )
+        self._cfg.update(fresh)
+        if theme_changed:
+            self._orb.load_theme(self._cfg["theme"], self._cfg.get("theme video") or "")
+        self._start_hotkeys()
+
+    # ---------------- 快捷键 ----------------
+    def _start_hotkeys(self):
+        """把配置里的两个组合（唤出键、高级页那个）都注册上。
+
+        配置改过了就整体重建一次——注册表是系统级的，改完不重注册等于没改。
+        """
+        specs = {self._cfg.get("wake key") or "", self._cfg.get("hotkey") or ""}
+        specs.discard("")
+        if specs == set(self._hotkeys):
+            return
+        self._stop_hotkeys()
+        for spec in sorted(specs):
+            listener = HotkeyListener(self, spec)
+            listener.fired.connect(self._on_hotkey)
+            listener.failed.connect(self._on_hotkey_failed)
+            listener.start()
+            self._hotkeys[spec] = listener
+
+    def _stop_hotkeys(self):
+        for listener in self._hotkeys.values():
+            listener.stop()
+        for listener in self._hotkeys.values():
+            listener.wait(800)  # 等旧线程真正 Unregister，否则新线程会撞"已被占用"
+            if listener.isRunning():
+                # 800ms 还没醒（极少见：卡在系统调用里），就摘掉父对象留给它自己走，
+                # 不能让它跟着窗口一起被销毁——那就是 QThread 那句警告
+                listener.setParent(None)
+                if listener not in ORPHANS:
+                    ORPHANS.append(listener)
+        self._hotkeys.clear()
+
+    def _on_hotkey(self):
+        """按下快捷键：当作"叫了一声"——响一下、把窗口叫出来、下一句直接当问题。"""
+        self._cancel_auto_hide()
+        self._set_status("我在听…", COLOR_READY)
+        self._ring.spin()
+        self._answer.hide()
+        if self._cfg.get("wake sound") and self._cfg.get("wake chime"):
+            play_sound("wake.mp3")
+        if self._ear is not None:
+            self._ear.expect_command()
+        self._show_from_tray()
+
+    def _on_hotkey_failed(self, spec):
+        """注册不上就别装作没事：把原因摆到窗口上，不然只会觉得"按了没反应"。"""
+        self._label.setText(f"{spec} 注册不上 · 可能被别的程序占了")
+        self._show_from_tray()
+
+    # ---------------- 本地命令 ----------------
+    def _run_local(self, text):
+        """几个开口就能办的事，不走 AI。
+
+        说"打开设置"想要的是那个窗口，不是一段怎么打开设置的说明——
+        这类话必须当场执行，否则看着就像没反应。
+        """
+        plain = text.replace(" ", "")
+        if any(key in plain for key in ("打开设置", "设置界面", "设置窗口")):
+            self._open_settings()
+            self._reply("已打开设置")
+            return True
+        if any(key in plain for key in ("最小化", "藏起来", "隐藏窗口")):
+            self._reply("好，需要我就按快捷键")
+            QTimer.singleShot(500, self.hide)
+            return True
+        if any(key in plain for key in ("退出程序", "关掉程序", "退出极光")):
+            self._reply("好，再见")
+            QTimer.singleShot(600, self._quit)
+            return True
+        return self._run_surface(text)
+
+    # ---------------- 表面化操控 ----------------
+    # 高级页那个开关不开的话，下面这些一个都不执行：宁可当没听懂，
+    # 也不要在没授权的时候替用户动键鼠。
+    SURFACE_KEYS = {
+        "回车": "enter",
+        "确定": "enter",
+        "空格": "space",
+        "退格": "backspace",
+        "删除": "delete",
+        "取消": "esc",
+        "退出键": "esc",
+        "上": "up",
+        "下": "down",
+        "左": "left",
+        "右": "right",
+        "任务视图": "win-tab",
+        "切屏": "alt-tab",
+        "复制": "ctrl-c",
+        "粘贴": "ctrl-v",
+        "全选": "ctrl-a",
+        "保存": "ctrl-s",
+        "撤销": "ctrl-z",
+        "刷新": "f5",
+    }
+
+    SURFACE_APPS = {
+        "记事本": "notepad",
+        "计算器": "calc",
+        "画图": "mspaint",
+        "任务管理器": "taskmgr",
+        "资源管理器": "explorer",
+        "控制面板": "control",
+        "终端": "wt",
+        "命令行": "cmd",
+        "浏览器": "start chrome",
+        "设置": "ms-settings:",
+    }
+
+    def _surface_on(self):
+        """开关在高级页（surface control），另外工具总开关也得开着。"""
+        return bool(self._cfg.get("tools enabled", True)) and bool(
+            self._cfg.get("surface control", False)
+        )
+
+    def _run_surface(self, text):
+        """把"按一下回车""锁屏""音量调到 40"这类话直接做成动作。
+
+        全部落到 System32 那套库上，和 tools/surface.py 是同一份能力，
+        只是语音这条路径不经过模型，听得懂就当场做。
+        """
+        if not self._surface_on():
+            return False
+        plain = text.replace(" ", "")
+
+        if any(key in plain for key in ("锁屏", "锁定电脑", "锁定屏幕")):
+            self._act({"action": "lock"}, "已锁屏")
+            return True
+        if "静音" in plain:
+            self._act({"action": "mute"}, "已静音")
+            return True
+        if "音量" in plain:
+            number = re.search(r"\d{1,3}", plain)
+            if number:
+                level = max(0, min(100, int(number.group())))
+                self._act({"action": "volume", "value": level}, f"音量调到 {level}")
+                return True
+        if "双击" in plain:
+            self._act({"action": "click", "times": 2}, "已双击")
+            return True
+        if any(key in plain for key in ("点一下", "单击", "点击")):
+            self._act({"action": "click"}, "已点击")
+            return True
+        if "滚轮" in plain or "往下滚" in plain or "往上滚" in plain:
+            up = "上" in plain
+            self._act(
+                {"action": "scroll", "value": "up" if up else "down", "times": 3},
+                "往上滚了 3 格" if up else "往下滚了 3 格",
+            )
+            return True
+        for word, target in self.SURFACE_APPS.items():
+            if f"打开{word}" in plain:
+                self._act({"action": "open", "text": target}, f"已打开{word}")
+                return True
+        # 组合键先认：不然"按下 ctrl+s"会被当成按方向键"下"
+        combo = re.search(r"(ctrl|alt|shift|win)\s*\+\s*([a-z0-9])", plain.lower())
+        if combo:
+            spec = f"{combo.group(1)}-{combo.group(2)}"
+            self._act({"action": "press", "keys": spec}, f"已按下 {spec}")
+            return True
+        pressed = re.search(r"(?:帮我|请)?按(?:一下)?([^\s]{1,4})$", plain)
+        if pressed and pressed.group(1) in self.SURFACE_KEYS:
+            word = pressed.group(1)
+            self._act({"action": "press", "keys": self.SURFACE_KEYS[word]}, f"已按下 {word}")
+            return True
+        return False
+
+    def _act(self, args, message):
+        """执行一个表面动作：后台线程跑，别让按键的 sleep 卡住界面。"""
+        tool = self._tool("surface")
+        if tool is None:
+            self._reply("表面化操控没加载起来 · 看 API-Engines/tools/surface.py")
+            return
+
+        def work():
+            print("[操控]", args, "→", tool.run(**args))
+
+        threading.Thread(target=work, daemon=True).start()
+        self._reply(message)
+
+    def _tool(self, name):
+        """按名字拿 tools 里的工具，第一次用时才去加载。"""
+        try:
+            if self._registry is None:
+                self._registry = load_module(
+                    APP_DIR / "API-Engines" / "tools" / "registry.py", "ae_tools"
+                )
+            for item in self._registry.tools():
+                if item["name"] == name:
+                    return item["module"]
+        except Exception as exc:
+            print("[工具] 加载失败：", exc)
+        return None
+
+    def _reply(self, text):
+        """本地命令的即时回执：贴到回答卡上，和 AI 的回答共用同一个位置。"""
+        self._set_status(self._cfg["loaded label"], COLOR_READY)
+        self._ring.complete()
+        self._answer.setText(text)
+        self._answer.show()
+        self._arm_auto_hide(text)
+
+    # ---------------- 语音 ----------------
+    def _start_voice(self):
+        """挂上耳朵：音量喂给圆，听到唤醒词响一声，听到整句就交给 AI。
+
+        耳朵自己的线程负责任何事，回调只 emit 信号——跨线程直接碰控件会崩。
+        """
+        try:
+            self._asker = load_module(VOICE_DIR / "ask.py", "ae_voice_ask")
+            listen = load_module(VOICE_DIR / "listen.py", "ae_voice_listen")
+        except Exception as exc:
+            print("[语音] 模块加载失败：", exc)
+            return
+
+        self._ear = listen.Ear(
+            on_level=self.voice_level.emit,
+            on_woke=self.voice_woke.emit,
+            on_heard=self.voice_heard.emit,
+            on_status=self.voice_status.emit,
+            on_unclear=self.voice_unclear.emit,
+        )
+        self._ear.start()
+
+    def _on_level(self, value):
+        self._orb.set_level(value)
+
+    def _on_voice_status(self, text):
+        print("[语音]", text)
+        if text.startswith("语音模型没下载"):
+            self._label.setText("语音模型没下载 · 见 assets/models/ 目录")
+
+    def _on_unclear(self):
+        """在等指令却一个字没解出来：响一声 unclear，提醒再说一遍。"""
+        play_sound("unclear.mp3")
+        self._cancel_auto_hide()
+        self._set_status("没听清 · 再说一遍", COLOR_WARN)
+        self._ring.spin()
+        self._answer.hide()
+
+    def _on_woke(self):
+        """听见「你好极光」：响一声，把窗口叫出来，然后等那一句。"""
+        if self._cfg.get("wake sound") and self._cfg.get("wake chime"):
+            play_sound("wake.mp3")
+        self._cancel_auto_hide()
+        self._set_status("我在听…", COLOR_READY)
+        self._ring.spin()  # 一圈光转起来，比四个字更能说明"我在听"
+        self._answer.hide()
+        if self._cfg.get("wake popup"):
+            self._show_from_tray()
+
+    def _on_heard(self, text):
+        """一句话转成文字了：先看是不是本地命令，剩下的才丢给引擎。"""
+        self._ask(text)
+
+    def _send_typed(self):
+        """打字框里按了 Enter：和说出来的话走同一条路。"""
+        text = self._input.text().strip()
+        if not text:
+            return
+        self._input.clear()
+        self._ask(text)
+
+    def _ask(self, text):
+        """语音和打字共用的入口：显示听到了什么，再决定当场做还是问 AI。"""
+        text = (text or "").strip()
+        if not text:
+            return
+        self._cancel_auto_hide()
+        self._label.setText(f"「{text}」")
+        if self._run_local(text):
+            return
+        if self._ask_thread is not None and self._ask_thread.isRunning():
+            self._set_status("上一句还在算 · 稍等", COLOR_WARN)
+            self._ring.spin()
+            return
+        self._start_thinking()
+        self._ask_thread = AskThread(self, self._asker, text)
+        self._ask_thread.done.connect(self.answer_ready.emit)
+        self._ask_thread.start()
+
+    def _start_thinking(self):
+        """交给 AI 之后的第一帧：立刻换成"正在思考…"，圆环重新转起来。
+
+        这一步不能等回答——等的那几十秒里窗口要是还写着"加载完成"，
+        看着就像按下去没反应。
+        """
+        self._set_status("正在思考…", COLOR_DIM)
+        self._answer.hide()
+        self._ring.spin()
+        self.update()
+
+    def _set_status(self, text, color=COLOR_DIM):
+        """状态行统一改法：字和色一起换，免得哪次忘了把绿改回来。"""
+        self._label.setText(text)
+        self._label.setStyleSheet("color:" + color + f";font-size:{STATUS_PT}pt;")
+
+    def _show_answer(self, text):
+        """答完：把回答铺在下边，圆环补成整圈，然后按字数留一会儿再收窗口。
+
+        结束不响音效——话已经说完了，别再吵一下。
+        """
+        body = (text or "").strip() or "（没有回答）"
+        if self._quitting:
+            return  # 已经在退了，迟到的回答别再往界面上贴
+        self._answer.setText(body)
+        self._answer.show()
+        self._ring.complete()
+        self._set_status(self._cfg["loaded label"], COLOR_READY)
+        self._arm_auto_hide(body)
+
+    # ---------------- 答完自动收窗口 ----------------
+    def _cancel_auto_hide(self):
+        if self._hide_timer.isActive():
+            self._hide_timer.stop()
+
+    def _arm_auto_hide(self, text):
+        """按字数排一个"多久之后收起来"的表。
+
+        短答案两秒多就够，长答案按每字 45ms 往上加，最多 12 秒。
+        鼠标停在窗口上、或者打字框里有字的时候不排——那是在看，不是在等它消失。
+        """
+        self._cancel_auto_hide()
+        if not self._cfg.get("auto hide after answer", True):
+            return
+        if not self._cfg.get("stay in tray", True):
+            return  # 不常驻的配置根本就不会藏，别排这个表
+        if not self.isVisible() or self.underMouse():
+            return
+        if self._input.text().strip():
+            return
+        ms = ANSWER_BASE_MS + len(text) * ANSWER_PER_CHAR_MS
+        self._hide_timer.start(int(min(ANSWER_MAX_MS, ms)))
+
+    def _auto_hide(self):
+        """到点了：真要收的话先淡出去。中途被鼠标/打字打断就再等等。"""
+        if self._input.text().strip() or self.underMouse():
+            self._arm_auto_hide(self._answer.text())
+            return
+        if self._ask_thread is not None and self._ask_thread.isRunning():
+            return  # 又问了新的一句，交给那次回答重新排表
+        self._fade_out_and_hide()
+
+    def enterEvent(self, event):
+        """鼠标一进来就是"我在看"，别在这时候把窗口收掉。"""
+        self._cancel_auto_hide()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        """鼠标走了：回答还在屏幕上就重新开始数。"""
+        if self._answer.isVisible():
+            self._arm_auto_hide(self._answer.text())
+        super().leaveEvent(event)
+
     # ---------------- 对外接缝 ----------------
     def finish_loading(self, ok=True, tray_ok=True):
         """加载结束：圆环补成整圈停住，成功转绿、失败转琥珀色。"""
@@ -513,6 +1592,11 @@ class AuroraEchoWindow(QWidget):
         self._loading_done = True
         self._tray_ready = tray_ok
         self._ring.complete()
+
+        # 加载完了才把打字框放出来；窗口这时可能马上就收进托盘，
+        # 那么下次唤出时 _show_from_tray() 会再摆一次，不用在这儿抢。
+        if self.isVisible():
+            self._reveal_input()
         if ok:
             self._label.setText(self._cfg["loaded label"])
             color = COLOR_READY
@@ -565,6 +1649,7 @@ class AuroraEchoWindow(QWidget):
 
     def _fade_out_and_hide(self):
         """先淡到全透明再 hide，不然窗口是"啪"一下消失的，很突。"""
+        self._cancel_auto_hide()
         if not self.isVisible():
             self.hide()
             return
@@ -574,22 +1659,95 @@ class AuroraEchoWindow(QWidget):
         self._animate_opacity(self.windowOpacity(), 0.0, FADE_OUT_MS, self.hide)
 
     def _show_from_tray(self):
-        """从托盘唤回来：从全透明淡到 0.5，而不是直接跳出来。"""
+        """从托盘唤回来：从全透明淡到 REST_OPACITY，而不是直接跳出来。"""
+        self._reload_theme()
+        self._cancel_auto_hide()
+        self._reveal_input()
         if not self._cfg["start animation"]:
             self.setWindowOpacity(REST_OPACITY)
             self.show()
             self.raise_()
             self.activateWindow()
+            self._input.setFocus()
             return
 
         self.setWindowOpacity(0.0)
         self.show()
         self.raise_()
         self.activateWindow()
+        self._input.setFocus()  # 叫出来就能直接打字，不用先点一下框
         self._animate_opacity(0.0, REST_OPACITY, FADE_MS)
+
+    def _reload_theme(self):
+        """设置窗里换的主题，下次叫出来就生效：重读一次配置，只认外观那两个键。"""
+        fresh = load_config()
+        self._cfg["theme"] = fresh.get("theme", "默认")
+        self._cfg["theme video"] = fresh.get("theme video", "")
+        self._cfg["wake key"] = fresh.get("wake key", "")
+        self._cfg["hotkey"] = fresh.get("hotkey", "")
+        self._orb.load_theme(self._cfg["theme"], self._cfg["theme video"])
+        self._start_hotkeys()  # 设置里改了组合，下次叫出来就按新的来
+
+    def closeEvent(self, event):
+        """右上角 × 也要收尾：先让引擎停手，再关麦克风。
+
+        快捷键线程也得一起收：它们是 QThread，窗口一销毁它们还在等按键，
+        Qt 就会在控制台甩一句 "QThread: Destroyed while thread is still running"。
+        """
+        self._quitting = True
+        self._close_asker()  # 这一步要在摘问答线程之前：先让那句自己回来
+        self._stop_voice()
+        self._stop_hotkeys()
+        self._detach_ask()
+        self._detach_loader()
+        super().closeEvent(event)
+
+    def _close_asker(self):
+        """通知语音层"要退了"：正在算的那句提前返回，占着的 REPL 也一起收掉。"""
+        asker = self._asker
+        if asker is None or not hasattr(asker, "close"):
+            return
+        try:
+            asker.close()
+        except Exception as exc:
+            print("[引擎] 收尾失败：", exc)
+
+    def _stop_voice(self):
+        if self._ear is not None:
+            self._ear.stop()  # 先放开麦克风，别让监听线程拖着进程
+            self._ear.wait(1.2)  # 等它退出循环：它可能正卡在那 0.2 秒的一次 read 里
+
+    def _detach_ask(self):
+        """还在算的那句问答：把线程从窗口身上摘下来，别跟着窗口一起销毁。
+
+        QThread 对象被 Python 回收时如果线程还在跑，Qt 就打印
+        "QThread: Destroyed while thread '' is still running"。
+        摘掉父对象、留个引用，让它自己跑完——反正马上就退出了。
+        """
+        thread = self._ask_thread
+        if thread is not None and thread.isRunning() and thread not in ORPHANS:
+            thread.setParent(None)
+            ORPHANS.append(thread)
+
+    def _detach_loader(self):
+        """加载线程还在跑（托盘、模型预热可能要几十秒）就先把它摘下来。
+
+        和 _detach_ask 一个道理：只是摘父对象、留引用，让它自己跑完，
+        不要在窗口析构时把还活着的 QThread 一起带走。
+        """
+        thread = getattr(self, "_loader", None)
+        if thread is not None and thread.isRunning() and thread not in ORPHANS:
+            thread.setParent(None)
+            ORPHANS.append(thread)
 
     def _quit(self):
         """走正常退出路径：淡出后退出，app.exec() 返回后 main() 会收尾并 ollama stop。"""
+        self._quitting = True
+        self._close_asker()
+        self._stop_voice()
+        self._stop_hotkeys()
+        self._detach_ask()
+        self._detach_loader()
         self._tray_ready = False
         app = QApplication.instance()
         if self.isVisible() and self._cfg["start animation"]:
@@ -653,7 +1811,9 @@ class AuroraEchoWindow(QWidget):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
-            self.close()
+            # 只有打字框空着才会轮到这儿：Esc 是"收起来"，不是"关程序"。
+            # 直接 close() 会把麦克风和正在算的那句一起收掉，叫回来又要重新加载。
+            self._fade_out_and_hide()
         else:
             super().keyPressEvent(event)
 
@@ -665,27 +1825,61 @@ class AuroraEchoWindow(QWidget):
 
 
 def unload_model():
-    """退出时执行 ollama stop，把模型从显存里撤掉，不然它会按 keep_alive 空占 30 分钟。"""
+    """只有退出时才把模型从显存里撤掉。
+
+    问答过程中一律 keep_alive=-1：一问一放的话，下一句又得等它重新装进显存，
+    那十几秒就是"怎么又问一次还要等"。真正卸下放在这里，程序走完才发。
+
+    优先走接口而不是 ollama 命令：这台机器的 ollama.exe 根本不在 PATH 里，
+    以前每次都只能打印一句"释放失败"，模型其实一直挂着。
+    """
+    cfg = load_config()
+    if not str(cfg.get("ai provider") or "").startswith("Ollama"):
+        return  # 用云端的时候本地根本没有模型占着显存
+
+    model = str(cfg.get("model") or MODEL)
+    url = str(cfg.get("api url") or "http://127.0.0.1:11434").rstrip("/") + "/api/generate"
     try:
+        body = json.dumps({"model": model, "keep_alive": 0}).encode("utf-8")
+        request = urllib.request.Request(
+            url, data=body, headers={"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(request, timeout=5) as resp:
+            resp.read()
+        print(f"[释放] 已卸下 {model}")
+        return
+    except Exception as exc:
+        print("[释放] 接口不可用：", exc)
+
+    try:  # 接口不通再退回命令行，装没装进 PATH 看运气
         result = subprocess.run(
-            ["ollama", "stop", MODEL],
+            ["ollama", "stop", model],
             timeout=10,
             capture_output=True,
             creationflags=subprocess.CREATE_NO_WINDOW,  # 别闪一个黑框
         )
         if result.returncode == 0:
-            print(f"[释放] ollama stop {MODEL}")
+            print(f"[释放] ollama stop {model}")
         else:
             print("[释放失败]", result.stderr.decode("utf-8", "replace").strip())
     except Exception as exc:
         print("[释放失败]", exc)
 
 
+def purge_cache():
+    """退出时清掉 __pycache__：根目录和 API-Engines 里那些 .pyc 是运行时产物，
+    留着只会让目录变脏、打包时还得一个个排除。"""
+    count = 0
+    for path in APP_DIR.rglob("__pycache__"):
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+            count += 1
+    if count:
+        print(f"[清理] 删掉 {count} 个 __pycache__")
+
+
 def main() -> int:
-    # 必须在 QApplication 之前设置：2560x1600 屏上 200% 缩放不会被吃成整数倍
-    QApplication.setHighDpiScaleFactorRoundingPolicy(
-        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
-    )
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setFont(QFont("Microsoft YaHei UI", 10))
 
@@ -698,7 +1892,15 @@ def main() -> int:
     # 窗口关了但加载线程还在跑的话，等它一下，别让请求半路被砍
     if window._loader.isRunning():
         window._loader.wait(3000)
+    window._detach_loader()  # 三秒还没完（模型预热慢）就先摘下来，别让它跟着退出被销毁
+    # 常驻的本地引擎壳子先收掉，再卸模型——顺序反了会把正在跑的那句一起砍掉
+    if window._asker is not None:
+        try:
+            window._asker.close()
+        except Exception as exc:
+            print("[引擎] 收尾失败：", exc)
     unload_model()
+    purge_cache()
     return code
 
 

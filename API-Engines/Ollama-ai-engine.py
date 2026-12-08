@@ -23,13 +23,43 @@ CFG = registry.load_cfg()
 MODEL = CFG.get("model") or "qwen3:8b"
 
 messages = {}
-ollama.generate(model=MODEL, prompt="你好！请说中文！")      # 预热
+# keep_alive=-1：模型一直留在显存里，别问完一句就放掉。
+# 放掉的代价是下一句又要花几秒到十几秒重新装进去——那才是"等好久"的来源。
+# 真正卸下由 AuroraEcho 退出时统一发 keep_alive=0 完成。
+ollama.generate(model=MODEL, prompt="你好！请说中文！", keep_alive=-1)   # 预热
 
-SYSTEM = (
-    "你是一个可以直接访问本机的助手。\n"
-    "回答前必须先完整推理：分析问题、列出关键点、检查有没有遗漏，"
-    "确认无误后再给出结论。不允许跳过推理直接回答。"
-)
+SYSTEM = "你是一个可以直接访问本机的助手。"
+
+# 推理深度五档：每问一句现读一次配置，设置里改了不用重启引擎。
+# 第一个值是追加给模型的提示，第二个值是 ollama 的 think 开关。
+# 极低直接把 think 关掉——思考链一关，首字出来最快。
+THINK_STYLE = {
+    "极低": ("不要思考，不要推理，直接给出答案；能一句说完就一句。", False),
+    "低": ("在心里快速过一遍就给答案，不要展开推理过程，回答尽量简短。", True),
+    "普通": ("", True),
+    "高": (
+        "先做理性分析：拆清问题、理清条件和因果，再给出结论；"
+        "分析要克制，不要重复啰嗦。",
+        True,
+    ),
+    "极高": (
+        "必须完整推理，不允许跳过思考直接回答："
+        "先拆解问题与隐含条件，再逐步推导，"
+        "然后逐条校验结论是否与题面一致、有没有遗漏或自相矛盾，"
+        "确认无误后按专业口径给出最终答案，必要时注明依据。",
+        True,
+    ),
+}
+
+
+def think_setting():
+    """返回（系统提示, 是否思考）。配置缺项就当普通。"""
+    try:
+        level = str(registry.load_cfg().get("thinking level") or "普通").strip()
+    except Exception:
+        level = "普通"
+    style, do_think = THINK_STYLE.get(level, ("", True))
+    return (SYSTEM + ("\n" + style if style else "")), do_think
 
 def w(ch):
     return 2 if ord(ch) > 127 else 1      # 中文占两列
@@ -65,12 +95,14 @@ while True:
     if problem.strip() == "exit":
         break
 
+    system_text, do_think = think_setting()  # 档位每句现读，改了立刻算数
+
     key, n = problem, 2
     while key in messages:
         key = f"{problem} ({n})"
         n += 1
 
-    msgs = [{"role": "system", "content": (SYSTEM + "\n" + registry.system_hint())}]
+    msgs = [{"role": "system", "content": (system_text + "\n" + registry.system_hint())}]
     for k, v in messages.items():
         msgs.append({"role": "user", "content": k})
         msgs.append({"role": "assistant", "content": v})
@@ -97,7 +129,8 @@ while True:
             messages=msgs,
             tools=registry.definitions(),  # 每轮重新取，设置里刚改的权限立刻生效
             stream=True,
-            think=True,
+            think=do_think,
+            keep_alive=-1,  # 同上：常驻，退出时才释放
             options={"num_ctx": int(CFG.get("token limit") or 8192), "num_predict": -1},
         ):
             m = chunk.message
