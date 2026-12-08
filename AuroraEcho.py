@@ -910,6 +910,25 @@ class AskThread(QThread):
             self.done.emit(f"（出错了：{exc}）")
 
 
+class SpeechThread(QThread):
+    """把回答送去 Edge TTS 合成：要联网，几百毫秒到几秒，不能堵界面。"""
+
+    ready = pyqtSignal(str)  # 合成好的 mp3 路径
+    failed = pyqtSignal(str)
+
+    def __init__(self, parent, tts, text, voice):
+        super().__init__(parent)
+        self._tts = tts
+        self._text = text
+        self._voice = voice
+
+    def run(self):
+        try:
+            self.ready.emit(self._tts.synth_edge(self._text, self._voice))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 class LoadingThread(QThread):
     """"正在加载"背后真正在干的活：起托盘 + 预热模型。
 
@@ -1056,6 +1075,18 @@ class AuroraEchoWindow(QWidget):
         self._hotkeys = {}
         self._registry = None
         self._quitting = False  # 收尾开始之后，迟到的回答不再往界面上贴
+
+        # 朗读：模块按需装；系统嗓子走子进程，Edge 走合成成 mp3 再播
+        self._tts = None
+        self._speech = None
+        self._speech_proc = None
+        self._speech_text = ""
+        self._speech_file = ""
+        self._voice_player = QMediaPlayer(self)
+        self._voice_out = QAudioOutput(self)
+        self._voice_out.setVolume(0.9)
+        self._voice_player.setAudioOutput(self._voice_out)
+        self._voice_player.mediaStatusChanged.connect(self._on_speech_status)
 
         # 答完自动收窗口的计时器：每次提问/打字/鼠标进来都要掐掉重排
         self._hide_timer = QTimer(self)
@@ -1542,6 +1573,7 @@ class AuroraEchoWindow(QWidget):
         if not text:
             return
         self._cancel_auto_hide()
+        self._stop_speech()  # 新问题来了，上一句别念了
         self._label.setText(f"「{text}」")
         if self._run_local(text):
             return
@@ -1583,6 +1615,97 @@ class AuroraEchoWindow(QWidget):
         self._ring.complete()
         self._set_status(self._cfg["loaded label"], COLOR_READY)
         self._arm_auto_hide(body)
+        self._speak(body)
+
+    # ---------------- 朗读 ----------------
+    def _tts_module(self):
+        """朗读模块第一次用到时才装：没配朗读的人连 import 都省了。"""
+        if self._tts is None:
+            try:
+                self._tts = load_module(VOICE_DIR / "tts.py", "ae_tts")
+            except Exception as exc:
+                print("[朗读] 装不上 tts 模块：", exc)
+        return self._tts
+
+    def _stop_speech(self):
+        """打断上一句：系统嗓子就掐进程，Edge 就停播放并删掉临时 mp3。"""
+        if self._speech_proc is not None:
+            try:
+                self._speech_proc.terminate()
+            except Exception:
+                pass
+            self._speech_proc = None
+        try:
+            self._voice_player.stop()
+        except Exception:
+            pass
+        self._release_speech_file()
+
+    def _speak(self, text):
+        """答完念一遍。引擎和音色在高级操作里选，这里每句现读配置。"""
+        if not self._cfg.get("auto speak", False):
+            return  # 自动朗读没开，就安静着
+        mod = self._tts_module()
+        if mod is None:
+            return
+        name = mod.engine(self._cfg)
+        if name == "关闭":
+            return
+        body = mod.clean(text)
+        if not body:
+            return
+        self._stop_speech()
+        self._speech_text = body
+        if name == "Edge TTS":
+            self._speech = SpeechThread(self, mod, body, mod.edge_voice(self._cfg))
+            self._speech.ready.connect(self._play_speech)
+            self._speech.failed.connect(self._speech_fallback)
+            self._speech.start()
+            return
+        voice = str(self._cfg.get("tts voice") or "")
+        self._speech_proc = mod.speak_system(body, voice)
+
+    def _play_speech(self, path):
+        """Edge 合成好了：交给播放器，播完在状态回调里删文件。"""
+        if not path:
+            return
+        self._speech_file = path
+        self._voice_player.setSource(QUrl.fromLocalFile(path))
+        self._voice_player.play()
+        print("[朗读] 念一句（Edge）")
+
+    def _speech_fallback(self, why):
+        """线上嗓子不响（断网、没装包）就退回系统自带，别让人以为坏了。"""
+        print("[朗读] Edge 没播成，改用系统嗓子：", why)
+        mod = self._tts_module()
+        if mod is None or not self._speech_text:
+            return
+        self._speech_proc = mod.speak_system(
+            self._speech_text, str(self._cfg.get("tts voice") or "")
+        )
+
+    def _on_speech_status(self, status):
+        if status != QMediaPlayer.MediaStatus.EndOfMedia:
+            return
+        self._voice_player.stop()
+        self._release_speech_file()
+
+    def _release_speech_file(self):
+        """播完把临时 mp3 删掉：播放器还捏着句柄，先松手再删。"""
+        try:
+            self._voice_player.setSource(QUrl())
+        except Exception:
+            pass
+        if not self._speech_file:
+            return
+        for _ in range(5):
+            try:
+                os.remove(self._speech_file)
+                self._speech_file = ""
+                return
+            except OSError:
+                time.sleep(0.1)  # 句柄还没放，等一下
+        self._speech_file = ""
 
     # ---------------- 答完自动收窗口 ----------------
     def _cancel_auto_hide(self):
@@ -1796,6 +1919,7 @@ class AuroraEchoWindow(QWidget):
     def _quit(self):
         """走正常退出路径：淡出后退出，app.exec() 返回后 main() 会收尾并 ollama stop。"""
         self._quitting = True
+        self._stop_speech()  # 别让嗓子跟着程序一起卡在那儿
         self._close_asker()
         self._stop_voice()
         self._stop_hotkeys()

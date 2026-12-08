@@ -207,7 +207,7 @@ DEFAULT_CONFIG = {
     "api key": "",  # 云端密钥
     "word limit": "2000",  # 本地模型的字数上限
     "model": "qwen3:8b",  # 本地要用的模型
-    "thinking level": "普通",  # 推理深度：极低 / 低 / 普通 / 高 / 极高
+    "thinking level": "普通",  # 推理深度：极低 / 低 / 普通 / 高 / 极高 / 情感
     "timeout": "60",  # 等回答最多等多少秒
     # ---- 权限页：键名必须和 API-Engines/tools 里各工具的 PERM 对上 ----
     "tools enabled": True,  # 工具总开关
@@ -222,6 +222,8 @@ DEFAULT_CONFIG = {
     "custom tts": False,  # 自行设置 TTS 语音
     "lock screen": False,  # 锁屏界面也能调用
     "debug log": False,  # 调试日志：开了才把每行输出写进 logs/
+    "tts engine": "系统自带",  # 朗读引擎：系统自带 / Edge TTS / 关闭
+    "tts voice": "",  # 音色：Edge 存音色 id，系统存本机语音名，空就是默认
     "hotkey": "",  # 全局快捷键，例如 Ctrl+Alt+Space
     "params": {},  # 高级页里改过的常量（覆盖源码默认值，只影响运行期）
     # ---- 唤出页 ----
@@ -289,6 +291,13 @@ ADV_ITEMS = (
     ("debug log", "调试日志", "把每一行运行输出带时间戳写进 logs/；排查完请关掉，平时只打在控制台"),
 )
 ADV_ROW_H = 66  # 开关行每行高度
+
+# 高级页下半截：朗读引擎与音色，两个下拉，跟上面的开关同一套行距
+TTS_ITEMS = (
+    ("tts engine", "朗读引擎", "回答念出来用哪套嗓子；Edge 最自然，但要联网"),
+    ("tts voice", "朗读音色", "Edge 走在线音色，系统走本机装好的语音"),
+)
+TTS_ROW_H = 62
 HOTKEY_W = 190  # 快捷键控件宽度
 HOTKEY_H = 30
 PARAM_ROW_H = 26  # 常量清单单行高度
@@ -1123,14 +1132,15 @@ ENGINE_PROVIDERS = (
 )
 ENGINE_ROW_H = 58  # 每行高度
 
-# 推理深度五档：存的是短名，下拉里给人看的是带解释的长句
-THINK_LEVELS = ("极低", "低", "普通", "高", "极高")
+# 推理深度六档：存的是短名，下拉里给人看的是带解释的长句
+THINK_LEVELS = ("极低", "低", "普通", "高", "极高", "情感")
 THINK_LABELS = (
     "极低 · 不思考，直接给答案",
     "低 · 略想一下就说，追求快",
     "普通 · 不加任何提示",
     "高 · 先理性分析再开口",
     "极高 · 推理 + 自查，不许跳步",
+    "情感 · 有人味，先共情再说话",
 )
 FIELD_W = 260  # 输入框宽度
 CHOICE_W = 240  # 选择器宽度
@@ -1180,6 +1190,15 @@ def logbook_module():
         return load_engine_module("API-Engines/logbook.py", "ae_logbook")
     except Exception as exc:
         print("[日志] 装不上日志模块：", exc)
+        return None
+
+
+def tts_module():
+    """朗读模块：下拉的选项、本机有哪些语音，都从它这儿问。"""
+    try:
+        return load_engine_module("API-Engines/voice/tts.py", "ae_tts")
+    except Exception as exc:
+        print("[朗读] 装不上 tts 模块：", exc)
         return None
 
 
@@ -1613,7 +1632,7 @@ class EnginePage(BasePage):
                 ("field", "api url", "接口地址", "Ollama 默认 127.0.0.1:11434"),
                 ("field", "word limit", "字数限制", "一次最多回多少字"),
                 ("choice", "model", "模型选择", "下面下载完会自动选上"),
-                ("choice", "thinking level", "推理深度", "极低=别想、直接答；极高=推理加自查"),
+                ("choice", "thinking level", "推理深度", "极低=不想直接答；极高=推理加自查；情感=先共情再开口"),
                 ("field", "timeout", "超时时间", "秒"),
             ]
         return [
@@ -2163,10 +2182,11 @@ def read_constants(paths):
 class AdvancedPage(BasePage):
     """高级操作：三个开关 + 一个快捷键 + 一屏能滚的常量表。"""
 
-    def __init__(self, parent, cfg, on_change):
+    def __init__(self, parent, cfg, on_change, window=None):
         super().__init__(parent, "高级操作")
         self._cfg = cfg
         self._on_change = on_change
+        self._win = window
         self._toggles = {}
 
         for key, _, _ in ADV_ITEMS:
@@ -2174,6 +2194,14 @@ class AdvancedPage(BasePage):
             toggle.toggled.connect(lambda value, k=key: self._on_toggle(k, value))
             self._toggles[key] = toggle
             self._movers[key] = (toggle, 0, 0, TOGGLE_W, TOGGLE_H)
+
+        # 朗读引擎 / 音色：两个下拉，选项随引擎变
+        self._choices = {}
+        for key, _, _ in TTS_ITEMS:
+            widget = Choice(self._choice_text(key), self)
+            widget.clicked.connect(lambda k=key: self._open_choice(k))
+            self._choices[key] = widget
+            self._movers[key] = (widget, 0, 0, CHOICE_W, 30)
 
         self._hotkey = HotkeyField(self, cfg.get("hotkey", ""))
         self._hotkey.changed.connect(self._on_hotkey)
@@ -2219,12 +2247,74 @@ class AdvancedPage(BasePage):
         table[name] = text
         self._on_change("params", table)
 
+    # ---------------- 朗读引擎 ----------------
+    def _choice_text(self, key):
+        """下拉里显示什么：引擎存原名，音色存 id/语音名，显示成人能读的。"""
+        mod = tts_module()
+        if key == "tts engine":
+            return str(self._cfg.get("tts engine") or "系统自带")
+        engine = str(self._cfg.get("tts engine") or "系统自带")
+        voice = str(self._cfg.get("tts voice") or "")
+        if engine == "Edge TTS":
+            return mod.edge_voice_label(voice) if mod else (voice or "晓伊")
+        return voice or "系统默认"
+
+    def _open_choice(self, key):
+        mod = tts_module()
+        if mod is None or self._win is None:
+            return
+        try:
+            if self._win._popup is not None:  # 上一个还开着就先收掉，别叠一块
+                self._win._popup.close()
+        except RuntimeError:
+            pass
+        self._win._popup = None
+        if key == "tts engine":
+            options = list(mod.ENGINES)
+            values = list(mod.ENGINES)
+            now = str(self._cfg.get("tts engine") or "系统自带")
+        else:
+            engine = str(self._cfg.get("tts engine") or "系统自带")
+            if engine == "Edge TTS":
+                options = [label for label, _ in mod.EDGE_VOICES]
+                values = [value for _, value in mod.EDGE_VOICES]
+                now = mod.edge_voice(self._cfg)
+            elif engine == "系统自带":
+                options = mod.system_voices()
+                values = list(options)
+                now = str(self._cfg.get("tts voice") or options[0])
+            else:
+                return  # 关着就别让人挑嗓子
+        if not options:
+            return
+        current = values.index(now) if now in values else 0
+        widget = self._choices[key]
+        anchor = QRect(widget.mapTo(self._win, widget.rect().topLeft()), widget.size())
+        popup = Popup(self._win, options, current, anchor)
+        self._win._popup = popup
+
+        def picked(index, k=key, vals=tuple(values), labels=tuple(options)):
+            value = vals[index]
+            self._cfg[k] = value
+            self._on_change(k, value)
+            widget.setText(labels[index])
+            if k == "tts engine":
+                # 换引擎之后旧音色多半用不上了，回到这套嗓子的默认
+                self._cfg["tts voice"] = ""
+                self._on_change("tts voice", "")
+                self._choices["tts voice"].setText(self._choice_text("tts voice"))
+
+        popup.picked.connect(picked)
+
     # ---------------- 布局 ----------------
     def _rows_bottom(self):
         return ROW_TOP + len(ADV_ITEMS) * ADV_ROW_H
 
+    def _tts_top(self, index):
+        return self._rows_bottom() + 10 + index * TTS_ROW_H
+
     def _hotkey_top(self):
-        return self._rows_bottom() + 14
+        return self._tts_top(len(TTS_ITEMS)) + 12
 
     def _list_top(self):
         # 30 录制框 + 22 说明 + 54 分割线和两行提示，别让字压到框或第一行上
@@ -2239,6 +2329,14 @@ class AdvancedPage(BasePage):
                 ROW_TOP + i * ADV_ROW_H + (ADV_ROW_H - TOGGLE_H) // 2,
                 TOGGLE_W,
                 TOGGLE_H,
+            )
+        for i, (key, _, _) in enumerate(TTS_ITEMS):
+            self._movers[key] = (
+                self._choices[key],
+                PAGE_PAD + width - CHOICE_W,
+                self._tts_top(i) + 14,
+                CHOICE_W,
+                30,
             )
         self._movers["hotkey"] = (
             self._hotkey,
@@ -2283,6 +2381,25 @@ class AdvancedPage(BasePage):
                 painter.setPen(QColor(ROW_DESC_COLOR))
                 painter.drawText(
                     QRectF(PAGE_PAD, top + 34, width, 20),
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    desc,
+                )
+
+        # 朗读引擎 / 音色两行：右边是下拉，左边照旧写标题和说明
+        for i, (key, name, desc) in enumerate(TTS_ITEMS):
+            top = self._tts_top(i)
+            painter.setFont(label_font)
+            painter.setPen(QColor(ROW_LABEL_COLOR))
+            painter.drawText(
+                QRectF(PAGE_PAD, top + 8, width, 24),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                name,
+            )
+            if desc:
+                painter.setFont(desc_font)
+                painter.setPen(QColor(ROW_DESC_COLOR))
+                painter.drawText(
+                    QRectF(PAGE_PAD, top + 32, width, 20),
                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                     desc,
                 )
@@ -3091,7 +3208,7 @@ class SettingsWindow(QWidget):
                 master_key="tools enabled",
                 note="以上工具由 AI 自己判断要不要用：如果您的 AI 支持，就可以调用。",
             ),
-            4: AdvancedPage(self, self._cfg, self._apply_setting),
+            4: AdvancedPage(self, self._cfg, self._apply_setting, window=self),
             5: WakePage(self, self._cfg, self._apply_setting),
             6: AppearancePage(self, self._cfg, self._apply_setting),
             8: UpdatePage(self, self._cfg, self._apply_setting),

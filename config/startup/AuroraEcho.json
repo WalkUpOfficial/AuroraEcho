@@ -35,7 +35,7 @@
     "api key": "",
     "word limit": "2000",
     "model": "qwen3:8b",
-    "thinking level": "普通",
+    "thinking level": "极低",
     "timeout": "60",
     "tools enabled": true,
     "perm read file": true,
@@ -47,6 +47,9 @@
     "surface control": true,
     "custom tts": false,
     "lock screen": true,
+    "debug log": false,
+    "tts engine": "系统自带",
+    "tts voice": "",
     "hotkey": "Ctrl+Alt+Space",
     "params": {
         "WINDOW_WIDTH": "800",
