@@ -919,15 +919,46 @@ class LoadingThread(QThread):
     """
 
     done = pyqtSignal(bool, bool)  # (模型就绪, 托盘就绪)
+    progress = pyqtSignal(str)  # 解压语音模型时的进度，直接顶到"正在加载"那行字上
 
     def __init__(self, window):
         super().__init__(window)
         self._window = window
 
     def run(self):
+        self._unpack_voice()  # 先解语音模型：解压那 7 秒正好塞进加载阶段
         tray_ok = self._start_tray()
         model_ok = self._warm_model()
         self.done.emit(model_ok, tray_ok)
+
+    def _unpack_voice(self):
+        """把仓库里的 xz 两卷解成 onnx。
+
+        以前是等耳朵起来才解，第一次唤醒要干等 7 秒；现在挪到加载阶段，
+        窗口本来就显示"正在加载"，这段时间正好拿来解压，用户看着就是
+        加载慢一点，不会卡在唤醒那一刻。
+        """
+        try:
+            listen = load_module(VOICE_DIR / "listen.py", "ae_voice_listen")
+        except Exception as exc:
+            print("[语音] 解压模块加载失败：", exc)
+            return False
+        try:
+            had = listen.MODEL_FILE.exists()
+        except Exception:
+            had = True
+        try:
+            ok, why = listen.ensure_model(lambda text: self.progress.emit(text))
+        except Exception as exc:
+            ok, why = False, str(exc)
+        if not ok:
+            print("[语音] 模型没准备好：", why)
+            return False
+        if not had:
+            # 解完了把字还回"正在加载..."，别让加载行一直停在 100%
+            window = self._window
+            self.progress.emit(window._cfg["loading label"] if window else "")
+        return True
 
     def _start_tray(self):
         try:
@@ -1196,7 +1227,14 @@ class AuroraEchoWindow(QWidget):
         self.tray_icon_path = self._write_tray_icon()
         self._loader = LoadingThread(self)
         self._loader.done.connect(self.finish_loading)
+        self._loader.progress.connect(self._on_load_progress)
         self._loader.start()
+
+    def _on_load_progress(self, text):
+        """加载阶段的状态字：解压进度就写在这行，加载完了就不再管它。"""
+        if not text or self._loading_done:
+            return
+        self._label.setText(text)
 
     # ---------------- 配置跟着设置窗走 ----------------
     def _watch_config(self):
