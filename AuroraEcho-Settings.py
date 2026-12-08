@@ -10,6 +10,7 @@ import ast
 import importlib.util
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -89,6 +90,7 @@ NAV_STAGGER_MS = 55  # 相邻两条的启动间隔
 NAV_DUR_MS = 420  # 单条滑入时长
 
 TEXT_FAMILY = "Microsoft YaHei UI"
+LOG_FAMILY = "Consolas"  # 日志用等宽字，时间戳才对得齐；中文自动回退到雅黑
 TEXT_PT = 15  # 条目字号
 TEXT_COLOR = QColor(201, 211, 221)  # 普通条目
 TEXT_SELECTED = QColor(246, 250, 253)  # 选中条目
@@ -219,6 +221,7 @@ DEFAULT_CONFIG = {
     "surface control": False,  # 表面化操控
     "custom tts": False,  # 自行设置 TTS 语音
     "lock screen": False,  # 锁屏界面也能调用
+    "debug log": False,  # 调试日志：开了才把每行输出写进 logs/
     "hotkey": "",  # 全局快捷键，例如 Ctrl+Alt+Space
     "params": {},  # 高级页里改过的常量（覆盖源码默认值，只影响运行期）
     # ---- 唤出页 ----
@@ -283,8 +286,9 @@ ADV_ITEMS = (
     ("surface control", "启用表面化操控", "让 AI 真的按键、点鼠标、调音量、锁屏；底层走 System32"),
     ("custom tts", "自行设置 TTS 语音", "不用系统朗读，改走自己的语音合成（在 API-Engines 里配）"),
     ("lock screen", "支持在锁屏界面调用", "锁屏时也能唤起 AuroraEcho 回答问题"),
+    ("debug log", "调试日志", "把每一行运行输出带时间戳写进 logs/；排查完请关掉，平时只打在控制台"),
 )
-ADV_ROW_H = 66  # 前三行每行高度
+ADV_ROW_H = 66  # 开关行每行高度
 HOTKEY_W = 190  # 快捷键控件宽度
 HOTKEY_H = 30
 PARAM_ROW_H = 26  # 常量清单单行高度
@@ -1168,6 +1172,15 @@ def load_engine_module(rel_path, name):
 
 # 来不及跑完、又不该被销毁的线程先寄在这儿：引用留着，它们自己跑完再被回收
 _PARKED = []
+
+
+def logbook_module():
+    """日志模块：设置窗自己也用同一份，开关一动就能就地生效。"""
+    try:
+        return load_engine_module("API-Engines/logbook.py", "ae_logbook")
+    except Exception as exc:
+        print("[日志] 装不上日志模块：", exc)
+        return None
 
 
 def park_thread(thread, wait_ms=1500):
@@ -2180,7 +2193,19 @@ class AdvancedPage(BasePage):
     # ---------------- 写入 ----------------
     def _on_toggle(self, key, value):
         self._cfg[key] = value
-        self._on_change(key, value)
+        self._on_change(key, value)  # 先把配置落盘，日志开关要按盘上的值判断
+        if key == "debug log":
+            self._apply_log(value)
+
+    def _apply_log(self, value):
+        """调试日志一开一关就地生效：设置窗自己这份立刻装/卸。"""
+        mod = logbook_module()
+        if mod is None:
+            return
+        if value:
+            mod.setup("Settings")
+        else:
+            mod.stop()
 
     def _on_hotkey(self, text):
         self._cfg["hotkey"] = text
@@ -2720,6 +2745,315 @@ class AppearancePage(BasePage):
         painter.restore()
 
 
+class LogStream(QWidget):
+    """日志流：一行一行从左边滑进来，前后错开一点，像选项卡那样渐出来。
+
+    节奏是「一条条来」而不是整块一起淡：每行自己走 0.42 秒，相邻两行错开
+    34ms；行多了就把错开压小，保证整屏在 1.6 秒内放完，不会看半天还没出来。
+    """
+
+    LINE_H = 21
+    LINE_MS = 420
+    STAGGER_MS = 34
+    TOTAL_MS = 1600
+    SLIDE = 26  # 从左边滑进来的距离
+    STAMP_W = 92
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._lines = []  # [(时间戳, 正文)]，时间戳可能为空
+        self._t = 1.0
+        self._anim = None
+        self._step = 0.0  # 归一化后每行错开多少
+        self._span = 1.0  # 归一化后单行走多久
+        self._overflow = 0  # 屏幕放不下、只留在内存里的行数
+        self._offset = 0  # 从末尾往前翻了多少行（滚轮）
+        self.setMouseTracking(True)
+
+    # ---------------- 内容 ----------------
+    def set_lines(self, raw_lines):
+        parsed = []
+        for raw in raw_lines:
+            text = str(raw).rstrip()
+            if not text:
+                continue
+            head, _, rest = text.partition(" ")
+            if re.fullmatch(r"\d{2}:\d{2}:\d{2}\.\d{3}", head):
+                parsed.append((head, rest))
+            else:
+                parsed.append(("", text))
+        self._lines = parsed
+        self._offset = 0
+        self._animate()
+
+    def clear(self):
+        self._stop()
+        self._lines = []
+        self._t = 1.0
+        self._overflow = 0
+        self._offset = 0
+        self.update()
+
+    def _capacity(self):
+        return max(1, (self.height() - 6) // self.LINE_H)
+
+    def _visible(self):
+        """尾部优先：默认贴最新那一行；翻上去就往后挪窗口。"""
+        cap = self._capacity()
+        room = max(0, len(self._lines) - cap)
+        self._offset = max(0, min(self._offset, room))
+        self._overflow = self._offset
+        end = len(self._lines) - self._offset
+        return self._lines[max(0, end - cap) : end]
+
+    def wheelEvent(self, event):
+        """滚轮往上翻看更早的行；翻到头就停住。"""
+        if not self._lines:
+            return
+        steps = event.angleDelta().y() / 120.0
+        if not steps:
+            return
+        cap = self._capacity()
+        room = max(0, len(self._lines) - cap)
+        self._offset = int(max(0, min(room, self._offset + steps * 3)))
+        self._t = 1.0
+        self.update()
+        event.accept()
+
+    # ---------------- 动画 ----------------
+    def _stop(self):
+        if self._anim is not None:
+            self._anim.stop()
+            self._anim = None
+
+    def _animate(self):
+        self._stop()
+        count = len(self._visible())
+        if count <= 0:
+            self._t = 1.0
+            self.update()
+            return
+        total = min(
+            self.TOTAL_MS, self.LINE_MS + max(0, count - 1) * self.STAGGER_MS
+        )
+        self._span = min(1.0, self.LINE_MS / total)
+        gap = 0.0 if count < 2 else min(1.0, self.STAGGER_MS / total)
+        self._step = min(gap, max(0.0, (1.0 - self._span) / (count - 1)))
+        self._t = 0.0
+        self._anim = Motion(
+            self, self._on_frame, total, QEasingCurve.Type.Linear, tick_ms=8
+        ).start()
+
+    def _on_frame(self, t):
+        self._t = t
+        self.update()
+
+    def _line_progress(self, index):
+        if self._span <= 0:
+            return 1.0
+        p = (self._t - index * self._step) / self._span
+        return 0.0 if p < 0 else (1.0 if p > 1 else p)
+
+    def resizeEvent(self, event):
+        # 窗口一变高变矮，能放的行数就变了：把动画按新的行数重排一遍
+        if self._lines and self._anim is None:
+            self._animate()
+        super().resizeEvent(event)
+
+    # ---------------- 绘制 ----------------
+    def paintEvent(self, event):
+        lines = self._visible()
+        if not lines:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        font = QFont(LOG_FAMILY, 9)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        body_w = max(10.0, self.width() - self.STAMP_W - 2)
+        for i, (stamp, body) in enumerate(lines):
+            p = self._line_progress(i)
+            if p <= 0.001:
+                continue
+            y = 3 + i * self.LINE_H
+            dx = -self.SLIDE * (1.0 - p)
+            alpha = int(255 * (p ** 0.85))  # 前段透明、后段实，滑到位时正好满
+            if stamp:
+                painter.setPen(QColor(126, 139, 153, int(alpha * 0.72)))
+                painter.drawText(
+                    QRectF(dx, y, self.STAMP_W, self.LINE_H),
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    stamp,
+                )
+            warm = any(k in body for k in ("失败", "错误", "Error", "Traceback", "警告"))
+            color = (240, 179, 107) if warm else (222, 232, 240)
+            painter.setPen(QColor(color[0], color[1], color[2], int(alpha * 0.9)))
+            painter.drawText(
+                QRectF(dx + self.STAMP_W, y, body_w, self.LINE_H),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                metrics.elidedText(body, Qt.TextElideMode.ElideRight, int(body_w)),
+            )
+
+
+class UpdatePage(BasePage):
+    """更新与传递优化：先挂一个「查看日志」，点开把日志一条条滑出来。
+
+    点按钮的动效跟切选项卡一个路子——整页先淡着往右让开，再带着新内容
+    从下面飘回来；回来的时候日志是逐行从左滑入的，读完最后一行正好停住。
+    """
+
+    def __init__(self, parent, cfg, on_change):
+        super().__init__(parent, "更新与传递优化")
+        self._cfg = cfg
+        self._on_change = on_change
+        self._busy = False
+        self._source = ""  # 下面摆的是哪几个日志文件
+
+        self._btn = QPushButton("查看日志", self)
+        self._btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn.setFont(QFont(TEXT_FAMILY, 9))
+        self._btn.setStyleSheet(
+            "QPushButton{background:rgba(255,255,255,14);border:1px solid rgba(255,255,255,28);"
+            "border-radius:8px;color:#DEE8F0;padding:4px 10px;}"
+            "QPushButton:hover{background:rgba(255,255,255,26);border:1px solid rgba(74,227,138,140);}"
+            "QPushButton:pressed{background:rgba(74,227,138,60);}"
+        )
+        self._btn.clicked.connect(self._peek_logs)
+        self._movers["peek"] = (self._btn, 0, 0, 108, 32)
+
+        self._stream = LogStream(self)
+        self._movers["stream"] = (self._stream, 0, 0, 0, 0)
+        self._on = None  # 调试日志开没开；没开就不给按钮，只留一句去哪开
+        self._sync_gate()
+        self._relayout()
+
+    def _sync_gate(self):
+        """按钮跟着「调试日志」走：关着就没得看，别给一个点了没反应的入口。"""
+        on = bool(self._cfg.get("debug log", False))
+        if on == self._on:
+            return
+        self._on = on
+        self._btn.setVisible(on)
+
+    def fade_in(self):
+        self._sync_gate()  # 可能刚从高级页把开关拨了
+        super().fade_in()
+
+    # ---------------- 取日志 ----------------
+    def _read_logs(self):
+        """两个进程各写一份，按主程序在前、设置窗在后拼起来，都算「全部日志」。"""
+        mod = logbook_module()
+        if mod is None:
+            return ["日志模块没能装上，先看看控制台里的报错。"], ""
+        lines = []
+        names = []
+        for prefix in ("AuroraEcho", "Settings"):
+            path = Path(mod.log_path(prefix))
+            if not path.exists():
+                continue
+            part = mod.tail(path, 1200)
+            if not part:
+                continue
+            if lines:
+                lines.append("")
+            lines.append(f"──── {path.name} ────")
+            lines.extend(part)
+            names.append(path.name)
+        if not lines:
+            return (
+                [
+                    "还没有日志。",
+                    "去「高级操作」把「调试日志」打开，再启动一次 AuroraEcho，",
+                    "这里就会一行一行摆出它的运行记录。",
+                ],
+                "",
+            )
+        return lines, " · ".join(names)
+
+    def _peek_logs(self):
+        if self._busy:
+            return
+        self._busy = True
+        self.fade_out()  # 跟切页一样：先让开，再带着内容回来
+        QTimer.singleShot(PAGE_OUT_MS, self._fill)
+
+    def _fill(self):
+        lines, source = self._read_logs()
+        self._source = source
+        self._stream.set_lines(lines)
+        self._busy = False
+        self.fade_in()
+
+    # ---------------- 布局 ----------------
+    def _stream_top(self):
+        return ROW_TOP + 62
+
+    def _relayout(self):
+        width = self._content_width()
+        self._movers["peek"] = (self._btn, PAGE_PAD + width - 108, ROW_TOP - 2, 108, 32)
+        self._movers["stream"] = (
+            self._stream,
+            PAGE_PAD,
+            self._stream_top(),
+            width,
+            max(60, self.height() - self._stream_top() - 46),
+        )
+        super()._relayout()
+
+    # ---------------- 绘制 ----------------
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        self._begin_paint(painter)
+        self._paint_title(painter)
+
+        label_font = QFont(TEXT_FAMILY, ROW_LABEL_PT)
+        desc_font = QFont(TEXT_FAMILY, ROW_DESC_PT)
+        width = self._content_width() - 128
+
+        painter.setFont(label_font)
+        painter.setPen(QColor(ROW_LABEL_COLOR))
+        painter.drawText(
+            QRectF(PAGE_PAD, ROW_TOP, width, 22),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            "运行日志",
+        )
+        painter.setFont(desc_font)
+        painter.setPen(QColor(ROW_DESC_COLOR))
+        painter.drawText(
+            QRectF(PAGE_PAD, ROW_TOP + 24, width, 20),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            "把每次运行的输出摆在这"
+            if self._on
+            else "调试日志还关着：去「高级操作」把它打开，这里才会摆出日志",
+        )
+
+        foot = QRectF(PAGE_PAD, self.height() - 34, self._content_width(), 20)
+        painter.setFont(QFont(TEXT_FAMILY, 8))
+        painter.setPen(QColor(126, 139, 153, 170))
+        total = len(self._stream._lines)
+        cap = self._stream._capacity()
+        if not self._on:
+            tail = ""
+        elif self._source:
+            tail = f"{self._source} · 共 {total} 行"
+            if total > cap:
+                if self._stream._offset:
+                    tail += f" · 往上看 {self._stream._offset} 行，滚轮往下回到最新"
+                else:
+                    tail += f" · 摆得下 {cap} 行，滚轮往上看更早的"
+        else:
+            tail = "点右上角「查看日志」把它摆出来"
+        painter.drawText(
+            foot,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            painter.fontMetrics().elidedText(
+                tail, Qt.TextElideMode.ElideRight, int(foot.width())
+            ),
+        )
+
+
 class SettingsWindow(QWidget):
     def __init__(self):
         super().__init__()
@@ -2760,6 +3094,7 @@ class SettingsWindow(QWidget):
             4: AdvancedPage(self, self._cfg, self._apply_setting),
             5: WakePage(self, self._cfg, self._apply_setting),
             6: AppearancePage(self, self._cfg, self._apply_setting),
+            8: UpdatePage(self, self._cfg, self._apply_setting),
         }
         for page in self._pages.values():
             page.hide()
@@ -3039,9 +3374,9 @@ except Exception as _exc:  # 没这个文件、配置坏了，都不该拦住设
 
 
 def main():
-    # 设置窗也是独立进程，自己一份日志：logs/Settings-日期.log
+    # 调试日志关着就只打在控制台；开了才落进 logs/Settings-日期.log
     try:
-        load_engine_module("API-Engines/logbook.py", "ae_logbook").setup("Settings")
+        logbook_module().setup("Settings")
     except Exception as exc:
         print("[日志] 初始化失败：", exc)
 

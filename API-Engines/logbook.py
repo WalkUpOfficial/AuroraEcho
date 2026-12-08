@@ -4,11 +4,15 @@
 那些「已注册」「解压失败」的现场全丢。这里把 stdout/stderr 换成一层
 Tee：控制台照旧闪，同时一行一条追加进 logs/AuroraEcho-日期.log。
 
+但默认**不写文件**：要在设置 → 高级操作里把「调试日志」打开才落盘，
+关着的时候 print 依旧打在控制台，行为跟以前一模一样。
+
 日志按天切，只保留最近 7 天，免得越攒越多。写法是行缓冲 + 每条 flush，
 进程崩了也不会丢掉最后一行。
 """
 
 import io
+import json
 import sys
 import threading
 from datetime import datetime, timedelta
@@ -16,11 +20,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]  # API-Engines -> 仓库根
 LOG_DIR = ROOT / "logs"
+CONFIG_PATH = ROOT / "config" / "startup" / "AuroraEcho.json"
 KEEP_DAYS = 7
 
 _lock = threading.Lock()
 _fh = None
 _installed = False
+_orig_out = None
+_orig_err = None
 
 
 class _Null(io.TextIOBase):
@@ -105,11 +112,26 @@ def _rotate(name):
                 pass
 
 
-def setup(name="AuroraEcho"):
-    """装好日志，返回日志文件路径。重复调用只生效一次。"""
-    global _fh, _installed
+def enabled():
+    """配置里「debug log」开没开。文件丢了、读坏了，一律当没开。"""
+    try:
+        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    return bool(cfg.get("debug log", False))
+
+
+def setup(name="AuroraEcho", force=None):
+    """装好日志，返回日志文件路径；没开调试日志就返回空串、什么都不改。
+
+    force=True 时无视配置直接装（测试用）。
+    """
+    global _fh, _installed, _orig_out, _orig_err
     if _installed:
         return _fh.name if _fh is not None else ""
+    if not (enabled() if force is None else force):
+        print("[日志] 调试日志关着，只写在控制台")
+        return ""
     try:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         _rotate(name)
@@ -119,11 +141,52 @@ def setup(name="AuroraEcho"):
         print("[日志] 打不开日志文件：", exc)
         return ""
 
+    _orig_out, _orig_err = sys.stdout, sys.stderr
     sys.stdout = _Tee(sys.stdout, _fh)
     sys.stderr = _Tee(sys.stderr, _fh)
     _installed = True
     print(f"[日志] 写入 {path}")
     return str(path)
+
+
+def stop():
+    """把 stdout/stderr 换回原样并关文件——设置里关掉开关时就地生效。"""
+    global _fh, _installed
+    if not _installed:
+        return
+    if _orig_out is not None:
+        sys.stdout = _orig_out
+    if _orig_err is not None:
+        sys.stderr = _orig_err
+    try:
+        if _fh is not None:
+            _fh.close()
+    except Exception:
+        pass
+    _fh = None
+    _installed = False
+    print("[日志] 已停用，只写在控制台")
+
+
+def latest_log():
+    """logs/ 里最近写过的那个文件；一个都没有就返回 None。"""
+    try:
+        files = [p for p in LOG_DIR.glob("*.log") if p.is_file()]
+    except OSError:
+        return None
+    if not files:
+        return None
+    return max(files, key=lambda p: p.stat().st_mtime)
+
+
+def tail(path, limit=400):
+    """读日志的尾巴：日志一直在长，取最后 limit 行就够看现场了。"""
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return []
+    lines = text.splitlines()
+    return lines[-limit:] if limit and len(lines) > limit else lines
 
 
 def log_path(name="AuroraEcho"):

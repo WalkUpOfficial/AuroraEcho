@@ -99,12 +99,28 @@ def _model_ready():
         return False
 
 
+def _drop_stale_parts(max_age=3600):
+    """清掉以前崩溃留下的解压残渣。
+
+    只动一小时以前没再写过的 *.part：另一个实例正在解压的话，
+    它的临时文件是滚烫的，不会被误删。
+    """
+    for leftover in MODEL_DIR.glob("model.int8.onnx.*.part"):
+        try:
+            if time.time() - leftover.stat().st_mtime > max_age:
+                leftover.unlink()
+                print("[语音] 清掉残留的解压临时文件", leftover.name)
+        except OSError:
+            pass
+
+
 def ensure_model(on_status=None):
     """（成功?, 原因）。模型在就直接过；不在就拿分卷解出来。"""
     say = on_status or (lambda text: None)
     if _model_ready():
         return True, ""
 
+    _drop_stale_parts()
     parts = model_parts()
     if not parts:
         return False, f"语音模型缺失：{MODEL_DIR.name}"

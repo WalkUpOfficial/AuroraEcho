@@ -1951,7 +1951,7 @@ def purge_model_cache(window=None):
 
 
 def main() -> int:
-    # 先把日志接上：后面每一行 print 都会同时落进 logs/AuroraEcho-日期.log
+    # 调试日志默认关着：关就只打在控制台，开了才每行落进 logs/
     try:
         load_module(APP_DIR / "API-Engines" / "logbook.py", "ae_logbook").setup("AuroraEcho")
     except Exception as exc:
