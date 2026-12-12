@@ -945,9 +945,13 @@ class LoadingThread(QThread):
         self._window = window
 
     def run(self):
+        began = time.perf_counter()
+        print("[LOAD] 加载线程开始：先解语音模型，再起托盘、预热")
         self._unpack_voice()  # 先解语音模型：解压那 7 秒正好塞进加载阶段
         tray_ok = self._start_tray()
         model_ok = self._warm_model()
+        print(f"[LOAD] 加载线程结束：模型{'就绪' if model_ok else '没就绪'}，"
+              f"托盘{'起来了' if tray_ok else '没起来'}，用时 {time.perf_counter() - began:.2f} 秒")
         self.done.emit(model_ok, tray_ok)
 
     def _unpack_voice(self):
@@ -966,13 +970,28 @@ class LoadingThread(QThread):
             had = listen.MODEL_FILE.exists()
         except Exception:
             had = True
+        print("[VOICE] 语音模型", "已经在盘上" if had else "要现解，先拼两卷再解")
+        step = {"last": -1}
+
+        def report(text):
+            # 进度一条条落进日志太吵：每 10% 记一次，正好对得上真机那串百分比
+            try:
+                pct = int(str(text).rsplit(None, 1)[-1].rstrip("%"))
+            except Exception:
+                pct = None
+            if pct is not None and pct // 10 != step["last"]:
+                step["last"] = pct // 10
+                print(f"[VOICE] 解压进度 {pct}%")
+            self.progress.emit(text)
+
         try:
-            ok, why = listen.ensure_model(lambda text: self.progress.emit(text))
+            ok, why = listen.ensure_model(report)
         except Exception as exc:
             ok, why = False, str(exc)
         if not ok:
             print("[语音] 模型没准备好：", why)
             return False
+        print("[VOICE] 语音模型已就绪")
         if not had:
             # 解完了把字还回"正在加载..."，别让加载行一直停在 100%
             window = self._window
@@ -1002,6 +1021,7 @@ class LoadingThread(QThread):
         except Exception as exc:
             print("[托盘] 启动失败：", exc)
             return False
+        print("[TRAY] 托盘已挂上，右键有显示/设置/查看日志")
         return True
 
     def _warm_model(self):
@@ -1014,12 +1034,15 @@ class LoadingThread(QThread):
         try:
             import ollama
 
+            began = time.perf_counter()
+            print(f"[MODEL] 开始预热 {MODEL}，常驻显存")
             ollama.generate(
                 model=MODEL,
                 prompt=WARM_PROMPT,
                 keep_alive=-1,  # 常驻显存：问完一句不放，等程序退出再统一卸
                 options={"num_predict": 1},  # 只为触发加载，不必真生成一整段
             )
+            print(f"[MODEL] 预热完成，用时 {time.perf_counter() - began:.2f} 秒")
             return True
         except Exception as exc:
             print("[预热失败]", exc)
@@ -1259,6 +1282,7 @@ class AuroraEchoWindow(QWidget):
         托盘和模型都在这个线程里准备，跑完一起回调 finish_loading()。
         """
         self.tray_icon_path = self._write_tray_icon()
+        print("[LOAD] 图标就位，加载线程启动")
         self._loader = LoadingThread(self)
         self._loader.done.connect(self.finish_loading)
         self._loader.progress.connect(self._on_load_progress)
@@ -1295,6 +1319,7 @@ class AuroraEchoWindow(QWidget):
         if stamp == self._cfg_stamp:
             return
         self._cfg_stamp = stamp
+        print("[CONFIG] 设置窗改过，重新读一遍")
         fresh = load_config()
         theme_changed = fresh.get("theme") != self._cfg.get("theme") or (
             fresh.get("theme video") != self._cfg.get("theme video")
@@ -1575,13 +1600,16 @@ class AuroraEchoWindow(QWidget):
         self._cancel_auto_hide()
         self._stop_speech()  # 新问题来了，上一句别念了
         self._label.setText(f"「{text}」")
+        print(f"[UI] 收到一句：{text[:60]}")
         if self._run_local(text):
             return
         if self._ask_thread is not None and self._ask_thread.isRunning():
+            print("[AI] 上一句还没回来，这次先不排")
             self._set_status("上一句还在算 · 稍等", COLOR_WARN)
             self._ring.spin()
             return
         self._start_thinking()
+        print("[AI] 交给模型，转圈等回答")
         self._ask_thread = AskThread(self, self._asker, text)
         self._ask_thread.done.connect(self.answer_ready.emit)
         self._ask_thread.start()
@@ -1613,6 +1641,7 @@ class AuroraEchoWindow(QWidget):
         self._answer.setText(body)
         self._answer.show()
         self._ring.complete()
+        print(f"[AI] 回答落地，{len(body)} 字")
         self._set_status(self._cfg["loaded label"], COLOR_READY)
         self._arm_auto_hide(body)
         self._speak(body)
@@ -1758,6 +1787,7 @@ class AuroraEchoWindow(QWidget):
         self._loading_done = True
         self._tray_ready = tray_ok
         self._ring.complete()
+        print(f"[LOAD] 界面收尾：模型{'ok' if ok else '失败'}，托盘{'ok' if tray_ok else '失败'}")
 
         # 加载完了才把打字框放出来；窗口这时可能马上就收进托盘，
         # 那么下次唤出时 _show_from_tray() 会再摆一次，不用在这儿抢。
@@ -1919,6 +1949,7 @@ class AuroraEchoWindow(QWidget):
     def _quit(self):
         """走正常退出路径：淡出后退出，app.exec() 返回后 main() 会收尾并 ollama stop。"""
         self._quitting = True
+        print("[APP] 开始退出：先停朗读、语音、快捷键，再收引擎")
         self._stop_speech()  # 别让嗓子跟着程序一起卡在那儿
         self._close_asker()
         self._stop_voice()
@@ -2075,12 +2106,13 @@ def purge_model_cache(window=None):
 
 
 def main() -> int:
-    # 调试日志默认关着：关就只打在控制台，开了才每行落进 logs/
+    # 控制台永远排成 [时间] [类型]/事情；开没开调试日志只决定要不要再落一份进 logs/
     try:
         load_module(APP_DIR / "API-Engines" / "logbook.py", "ae_logbook").setup("AuroraEcho")
     except Exception as exc:
         print("[日志] 初始化失败：", exc)
 
+    print(f"[APP] AuroraEcho 启动，Python {sys.version.split()[0]}")
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setFont(QFont("Microsoft YaHei UI", 10))
@@ -2088,11 +2120,16 @@ def main() -> int:
     window = AuroraEchoWindow()
     # 配置说不显示窗口，就别弹了，托盘照常在后台准备
     if window._cfg["start with window"]:
+        print("[UI] 显示主窗口")
         window.show()
+    else:
+        print("[UI] 配置为不显示窗口，只在托盘里等")
     code = app.exec()
 
+    print(f"[APP] 事件循环结束，返回码 {code}")
     # 窗口关了但加载线程还在跑的话，等它一下，别让请求半路被砍
     if window._loader.isRunning():
+        print("[APP] 加载线程还在跑，等最多 3 秒")
         window._loader.wait(3000)
     window._detach_loader()  # 三秒还没完（模型预热慢）就先摘下来，别让它跟着退出被销毁
     # 常驻的本地引擎壳子先收掉，再卸模型——顺序反了会把正在跑的那句一起砍掉
@@ -2104,6 +2141,7 @@ def main() -> int:
     unload_model()
     purge_model_cache(window)
     purge_cache()
+    print("[APP] 收尾完毕")
     return code
 
 

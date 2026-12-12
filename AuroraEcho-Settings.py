@@ -91,6 +91,7 @@ NAV_DUR_MS = 420  # 单条滑入时长
 
 TEXT_FAMILY = "Microsoft YaHei UI"
 LOG_FAMILY = "Consolas"  # 日志用等宽字，时间戳才对得齐；中文自动回退到雅黑
+NEW_LINE = re.compile(r"^\[(\d{2}:\d{2}:\d{2}\.\d{3})\]\s*\[([A-Z0-9_]{1,12})\]/?(.*)$")
 TEXT_PT = 15  # 条目字号
 TEXT_COLOR = QColor(201, 211, 221)  # 普通条目
 TEXT_SELECTED = QColor(246, 250, 253)  # 选中条目
@@ -2875,10 +2876,26 @@ class LogStream(QWidget):
     TOTAL_MS = 1600
     SLIDE = 26  # 从左边滑进来的距离
     STAMP_W = 92
+    KIND_W = 78  # 类型那一格：[VOICE] 之类，对齐才好扫
+    # 类型配色：同一块功能同一个色，出错一律暖橙
+    KIND_COLOR = {
+        "ERR": (240, 179, 107),
+        "WARN": (240, 179, 107),
+        "VOICE": (124, 247, 208),
+        "TTS": (124, 247, 208),
+        "SOUND": (124, 247, 208),
+        "AI": (158, 140, 255),
+        "MODEL": (158, 140, 255),
+        "LOAD": (91, 209, 255),
+        "APP": (91, 209, 255),
+        "STATE": (91, 209, 255),
+        "WAKE": (91, 209, 255),
+        "UI": (91, 209, 255),
+    }
 
     def __init__(self, parent):
         super().__init__(parent)
-        self._lines = []  # [(时间戳, 正文)]，时间戳可能为空
+        self._lines = []  # [(时间戳, 正文, 类型)]，时间戳和类型都可能为空
         self._t = 1.0
         self._anim = None
         self._step = 0.0  # 归一化后每行错开多少
@@ -2894,11 +2911,17 @@ class LogStream(QWidget):
             text = str(raw).rstrip()
             if not text:
                 continue
-            head, _, rest = text.partition(" ")
-            if re.fullmatch(r"\d{2}:\d{2}:\d{2}\.\d{3}", head):
-                parsed.append((head, rest))
+            # 新格式：[21:22:41.231] [VOICE]/正在解压 12%
+            head = NEW_LINE.match(text)
+            if head:
+                parsed.append((head.group(1), head.group(3), head.group(2)))
+                continue
+            # 老日志（改格式之前写下的）：21:22:41.231 正文
+            old, _, rest = text.partition(" ")
+            if re.fullmatch(r"\d{2}:\d{2}:\d{2}\.\d{3}", old):
+                parsed.append((old, rest, ""))
             else:
-                parsed.append(("", text))
+                parsed.append(("", text, ""))
         self._lines = parsed
         self._offset = 0
         self._animate()
@@ -2987,8 +3010,8 @@ class LogStream(QWidget):
         font = QFont(LOG_FAMILY, 9)
         painter.setFont(font)
         metrics = painter.fontMetrics()
-        body_w = max(10.0, self.width() - self.STAMP_W - 2)
-        for i, (stamp, body) in enumerate(lines):
+        body_w = max(10.0, self.width() - self.STAMP_W - self.KIND_W - 2)
+        for i, (stamp, body, kind) in enumerate(lines):
             p = self._line_progress(i)
             if p <= 0.001:
                 continue
@@ -3002,11 +3025,23 @@ class LogStream(QWidget):
                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                     stamp,
                 )
-            warm = any(k in body for k in ("失败", "错误", "Error", "Traceback", "警告"))
+            if kind:
+                rgb = self.KIND_COLOR.get(kind, (126, 139, 153))
+                painter.setPen(QColor(rgb[0], rgb[1], rgb[2], int(alpha * 0.95)))
+                painter.drawText(
+                    QRectF(dx + self.STAMP_W, y, self.KIND_W, self.LINE_H),
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    f"[{kind}]",
+                )
+            warm = kind in ("ERR", "WARN") or any(
+                k in body for k in ("失败", "错误", "Error", "Traceback", "警告")
+            )
             color = (240, 179, 107) if warm else (222, 232, 240)
             painter.setPen(QColor(color[0], color[1], color[2], int(alpha * 0.9)))
+            # 没时间戳也没类型的（分隔线、说明句）从最左边起排，别留两道空栏
+            bx = dx + (self.STAMP_W + self.KIND_W if (stamp or kind) else 0)
             painter.drawText(
-                QRectF(dx + self.STAMP_W, y, body_w, self.LINE_H),
+                QRectF(bx, y, body_w + (self.KIND_W if not (stamp or kind) else 0), self.LINE_H),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                 metrics.elidedText(body, Qt.TextElideMode.ElideRight, int(body_w)),
             )

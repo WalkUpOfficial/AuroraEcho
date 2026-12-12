@@ -1,18 +1,22 @@
-"""日志：把屏幕上每一行 print 同时写进 logs/ 下的文件，带时间戳。
+"""日志：每一行都排成同一个样子，排查的时候一眼能扫。
 
-为什么这么做：出问题的时候只看控制台来不及——窗口一关字就没了，
-那些「已注册」「解压失败」的现场全丢。这里把 stdout/stderr 换成一层
-Tee：控制台照旧闪，同时一行一条追加进 logs/AuroraEcho-日期.log。
+格式固定为：
+    [21:22:41.231] [VOICE]/正在解压语音模型 12%
 
-但默认**不写文件**：要在设置 → 高级操作里把「调试日志」打开才落盘，
-关着的时候 print 依旧打在控制台，行为跟以前一模一样。
+时间在最前（方括号 + 冒号分隔），接着是类型（主类，大写），一个斜杠，
+斜杠后面是当前在做的事（中文）。
 
-日志按天切，只保留最近 7 天，免得越攒越多。写法是行缓冲 + 每条 flush，
-进程崩了也不会丢掉最后一行。
+装法分两种，但格式化一直都在：
+  - 普通运行：只把控制台的字排成这个格式，不落盘；
+  - 设置 → 高级操作里打开「调试日志」：同样的字再抄一份进 logs/，按天切、留 7 天。
+
+类型不用每处手写：代码里照旧 print("[语音] xxx")，这里按 _TAG_KIND 换成 VOICE；
+也可以直接 print("[LOAD] xxx") 或用 say("LOAD", "xxx") 精确指定。
 """
 
 import io
 import json
+import re
 import sys
 import threading
 from datetime import datetime, timedelta
@@ -29,6 +33,77 @@ _installed = False
 _orig_out = None
 _orig_err = None
 
+# 中文标签 → 类型。类型一律大写英文：短、对齐、扫一眼就知道是哪一块。
+_TAG_KIND = {
+    "配置": "CONFIG",
+    "参数": "CONFIG",
+    "设置": "SETTINGS",
+    "唤出": "WAKE",
+    "唤醒": "WAKE",
+    "自启": "STARTUP",
+    "日志": "LOG",
+    "朗读": "TTS",
+    "线程": "THREAD",
+    "音效": "SOUND",
+    "快捷键": "KEY",
+    "语音": "VOICE",
+    "听到": "VOICE",
+    "状态": "STATE",
+    "预热": "MODEL",
+    "预热失败": "MODEL",
+    "释放": "MODEL",
+    "释放失败": "MODEL",
+    "托盘": "TRAY",
+    "操控": "TOOL",
+    "工具": "TOOL",
+    "引擎": "AI",
+    "常驻": "APP",
+    "清理": "CLEAN",
+    "加载": "LOAD",
+    "界面": "UI",
+    "窗口": "UI",
+    "主题": "THEME",
+    "错误": "ERR",
+}
+
+_ASCII_KIND = re.compile(r"^[A-Z][A-Z0-9_]{0,11}$")
+_TAG = re.compile(r"^\[([^\[\]]{1,16})\]\s*(.*)$")
+_BAD = re.compile(r"失败|错误|异常|Error|Traceback|拒绝|无效")
+_LINE = re.compile(r"^\[\d{2}:\d{2}:\d{2}\.\d{3}\] \[")
+
+
+def kind_task(line):
+    """把一行拆成（类型, 事情）。已经是新格式的行原样放回去。"""
+    text = str(line).rstrip("\r")
+    if not text.strip():
+        return None, ""
+    if _LINE.match(text):
+        return None, text  # 已经排好了，别再套一层
+    match = _TAG.match(text)
+    if match:
+        tag, rest = match.group(1).strip(), match.group(2).strip()
+        if _ASCII_KIND.match(tag):
+            return tag, rest
+        kind = _TAG_KIND.get(tag)
+        if kind:
+            return kind, rest
+        return "INFO", text  # 不认识的标签：整行保留，类型归 INFO
+    return ("ERR" if _BAD.search(text) else "INFO"), text
+
+
+def format_line(line):
+    """排成 [时间] [类型]/事情。空行原样返回空串。"""
+    kind, task = kind_task(line)
+    if kind is None:
+        return task
+    stamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+    return f"[{stamp}] [{kind}]/{task}" if task else f"[{stamp}] [{kind}]"
+
+
+def say(kind, task):
+    """直接指定类型打一行，比 print("[标签] …") 更明确。"""
+    print(f"[{str(kind).upper()}] {task}")
+
 
 class _Null(io.TextIOBase):
     """pythonw 下没有控制台，sys.stdout 是 None；给它个哑对象，print 不至于炸。"""
@@ -43,11 +118,15 @@ class _Null(io.TextIOBase):
 
 
 class _Tee(io.TextIOBase):
-    """控制台一份、文件一份。文件那份按行加时间戳。"""
+    """控制台一份、（开了调试日志时）文件再一份。
+
+    两边都写排好格式的行——所以控制台的字和日志文件永远长得一样。
+    按行攒：没换行就先憋着，攒到一行再统一排格式。
+    """
 
     encoding = "utf-8"
 
-    def __init__(self, original, fh):
+    def __init__(self, original, fh=None):
         self._orig = original or _Null()
         self._fh = fh
         self._buf = ""
@@ -55,10 +134,6 @@ class _Tee(io.TextIOBase):
     def write(self, text):
         if isinstance(text, bytes):
             text = text.decode("utf-8", "replace")
-        try:
-            self._orig.write(text)
-        except Exception:
-            pass
         if not text:
             return 0
         with _lock:
@@ -69,12 +144,19 @@ class _Tee(io.TextIOBase):
         return len(text)
 
     def _emit(self, line):
-        stamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
-        try:
-            self._fh.write(f"{stamp} {line}\n")
-            self._fh.flush()
-        except Exception:
-            pass
+        out = format_line(line)
+        if out:
+            try:
+                self._orig.write(out + "\n")
+                self._orig.flush()
+            except Exception:
+                pass
+            if self._fh is not None:
+                try:
+                    self._fh.write(out + "\n")
+                    self._fh.flush()
+                except Exception:
+                    pass
 
     def flush(self):
         try:
@@ -82,19 +164,25 @@ class _Tee(io.TextIOBase):
         except Exception:
             pass
         with _lock:
-            if self._buf:
+            if self._buf.strip():
                 self._emit(self._buf)
-                self._buf = ""
-        try:
-            self._fh.flush()
-        except Exception:
-            pass
+            self._buf = ""
+        if self._fh is not None:
+            try:
+                self._fh.flush()
+            except Exception:
+                pass
 
     def writable(self):
         return True
 
     def isatty(self):
         return False
+
+    def set_file(self, fh):
+        """开关拨动时就地换落盘目标：格式化一直在，只是收不收那份抄本。"""
+        with _lock:
+            self._fh = fh
 
 
 def _rotate(name):
@@ -122,50 +210,62 @@ def enabled():
 
 
 def setup(name="AuroraEcho", force=None):
-    """装好日志，返回日志文件路径；没开调试日志就返回空串、什么都不改。
+    """装好输出管道：控制台永远排格式，开没开调试日志只决定要不要落盘。
 
-    force=True 时无视配置直接装（测试用）。
+    force=True 时无视配置直接写文件（测试用）。返回日志文件路径，没落盘返回空串。
+    已经装过再调用，只在「本来没落盘、现在要落盘」时补开文件，不会把管道套两层。
     """
     global _fh, _installed, _orig_out, _orig_err
+    want_file = enabled() if force is None else force
     if _installed:
+        if want_file and _fh is None:
+            _fh = _open_file(name)
+            for stream in (sys.stdout, sys.stderr):
+                if isinstance(stream, _Tee):
+                    stream.set_file(_fh)
+            if _fh is not None:
+                print(f"[LOG] 已开始落盘 {_fh.name}")
         return _fh.name if _fh is not None else ""
-    if not (enabled() if force is None else force):
-        print("[日志] 调试日志关着，只写在控制台")
-        return ""
-    try:
-        LOG_DIR.mkdir(parents=True, exist_ok=True)
-        _rotate(name)
-        path = LOG_DIR / f"{name}-{datetime.now():%Y-%m-%d}.log"
-        _fh = path.open("a", encoding="utf-8", buffering=1)
-    except Exception as exc:  # 日志本身不该拦住程序启动
-        print("[日志] 打不开日志文件：", exc)
-        return ""
+
+    if want_file:
+        _fh = _open_file(name)
 
     _orig_out, _orig_err = sys.stdout, sys.stderr
     sys.stdout = _Tee(sys.stdout, _fh)
     sys.stderr = _Tee(sys.stderr, _fh)
     _installed = True
-    print(f"[日志] 写入 {path}")
-    return str(path)
+    if _fh is not None:
+        print(f"[LOG] 写入 {_fh.name}")
+        return str(_fh.name)
+    print("[LOG] 调试日志关着，只排在控制台")
+    return ""
+
+
+def _open_file(name):
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        _rotate(name)
+        path = LOG_DIR / f"{name}-{datetime.now():%Y-%m-%d}.log"
+        return path.open("a", encoding="utf-8", buffering=1)
+    except Exception as exc:  # 日志本身不该拦住程序启动
+        print("[LOG] 打不开日志文件：", exc)
+        return None
 
 
 def stop():
-    """把 stdout/stderr 换回原样并关文件——设置里关掉开关时就地生效。"""
-    global _fh, _installed
-    if not _installed:
-        return
-    if _orig_out is not None:
-        sys.stdout = _orig_out
-    if _orig_err is not None:
-        sys.stderr = _orig_err
+    """关掉落盘（控制台的格式照旧）——设置里把开关拨回去时就地生效。"""
+    global _fh
+    with _lock:
+        fh, _fh = _fh, None
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, _Tee):
+            stream.set_file(None)
     try:
-        if _fh is not None:
-            _fh.close()
+        if fh is not None:
+            fh.close()
     except Exception:
         pass
-    _fh = None
-    _installed = False
-    print("[日志] 已停用，只写在控制台")
+    print("[LOG] 已停用落盘，只排在控制台")
 
 
 def latest_log():
