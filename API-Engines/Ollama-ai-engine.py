@@ -7,6 +7,11 @@ from pathlib import Path
 import ollama
 from termcolor import cprint
 
+try:  # ollama 的异常类：新版从顶层导出，老版只在 _types 里
+    from ollama import ResponseError as OllamaError
+except Exception:  # pragma: no cover - 装的是老版本
+    from ollama._types import ResponseError as OllamaError
+
 OUT_PATH = Path(__file__).resolve().with_name("ai_out.txt")
 ENGINES = Path(__file__).resolve().parent
 ROOT = ENGINES.parent
@@ -21,7 +26,7 @@ _reg_spec.loader.exec_module(registry)
 
 CFG = registry.load_cfg()
 MODEL = CFG.get("model") or "qwen3:8b"
-print(f"[AI] 本地引擎启动，模型 {MODEL}")
+print(f"[AI] local engine up, model {MODEL}")
 
 messages = {}
 # keep_alive=-1：模型一直留在显存里，别问完一句就放掉。
@@ -72,18 +77,52 @@ THINK_STYLE = {
 }
 
 
+LEVEL_NAME = {
+    "极低": "lowest",
+    "低": "low",
+    "普通": "normal",
+    "高": "high",
+    "极高": "highest",
+    "情感": "warm",
+}
+# 这个模型到底吃不吃 think。第一次被 400 打回来就记成 False，之后不再试。
+CAN_THINK = True
+
+
+def model_can_think(model):
+    """问 ollama 一句：这模型有没有 thinking 能力。问不到就先当它能，交给 400 兜底。"""
+    try:
+        info = ollama.show(model)
+        caps = None
+        if isinstance(info, dict):
+            caps = info.get("capabilities")
+        else:
+            caps = getattr(info, "capabilities", None)
+        if caps is None:
+            print("[AI] model capabilities unknown, assuming thinking is allowed")
+            return True
+        allowed = "thinking" in [str(c).strip().lower() for c in caps]
+        print(f"[AI] model capabilities {list(caps)}, thinking {allowed}")
+        return allowed
+    except Exception as exc:
+        print(f"[AI] cannot probe capabilities, assuming thinking is allowed: {type(exc).__name__} {exc}")
+        return True
+
+
 def think_setting():
     """返回（系统提示, 是否思考）。配置缺项就当普通。"""
     try:
-        level = str(registry.load_cfg().get("thinking level") or "普通").strip()
+        raw = str(registry.load_cfg().get("thinking level") or "普通").strip()
     except Exception:
-        level = "普通"
-    style, do_think = THINK_STYLE.get(level, ("", True))
-    print(f"[AI] 推理深度 {level}，think={do_think}")
+        raw = "普通"
+    style, do_think = THINK_STYLE.get(raw, ("", True))
+    level = LEVEL_NAME.get(raw, raw)
+    print(f"[AI] thinking level {level}, think={do_think}")
     return (SYSTEM + ("\n" + style if style else "")), do_think
 
 def w(ch):
     return 2 if ord(ch) > 127 else 1      # 中文占两列
+
 
 def clear_lines(lines):
     print('\r\033[2K', end="", flush=True)
@@ -91,6 +130,97 @@ def clear_lines(lines):
         print('\033[1A\r\033[2K', end="", flush=True)
 
 RESULT_LIMIT = 300  # 每个工具结果最多写多少字符进文件
+
+
+def _raw_stream(msgs, flag):
+    """真去要一段流。think 开关按参数给，别的都一样。"""
+    return ollama.chat(
+        model=MODEL,
+        messages=msgs,
+        tools=registry.definitions(),  # 每轮重新取，设置里刚改的权限立刻生效
+        stream=True,
+        think=flag,
+        keep_alive=-1,  # 同上：常驻，退出时才释放
+        options={"num_ctx": int(CFG.get("token limit") or 8192), "num_predict": -1},
+    )
+
+
+OPEN_TAG = "<think>"
+CLOSE_TAG = "</think>"
+
+
+def _hold(text, start, tag):
+    """尾巴上可能是个没拼完的标签：先扣住，等下一块再判断。"""
+    for cut in range(min(len(tag) - 1, len(text) - start), 0, -1):
+        if text.endswith(tag[:cut]):
+            return cut
+    return 0
+
+
+def strip_think(chunks):
+    """有些模型没 thinking 能力，却照样在正文里吐 <think> 标签。
+
+    能配对的整段丢掉（那是它的内心独白，不该当答案念出来），
+    配不上就只把标签本身抹掉。标签可能被拆在两块里，所以尾巴要扣一点。
+    """
+    buf = ""
+    inside = False
+    for chunk in chunks:
+        msg = chunk.message
+        text = buf + (getattr(msg, "content", None) or "")
+        buf = ""
+        out = []
+        pos = 0
+        while pos < len(text):
+            if inside:
+                at = text.find(CLOSE_TAG, pos)
+                if at < 0:
+                    buf = text[len(text) - _hold(text, pos, CLOSE_TAG):]
+                    pos = len(text)
+                else:
+                    pos = at + len(CLOSE_TAG)
+                    inside = False
+            else:
+                at = text.find(OPEN_TAG, pos)
+                if at < 0:
+                    cut = _hold(text, pos, OPEN_TAG)
+                    out.append(text[pos : len(text) - cut] if cut else text[pos:])
+                    buf = text[len(text) - cut :] if cut else ""
+                    pos = len(text)
+                else:
+                    out.append(text[pos:at])
+                    pos = at + len(OPEN_TAG)
+                    inside = True
+        try:
+            msg.content = "".join(out)
+        except Exception:
+            pass
+        yield chunk
+
+
+def stream_chat(msgs, want_think):
+    """吐一轮对话的流；这模型不吃 think 就自动去掉 think 再来一次。
+
+    heretic 这类改过的模型没有 thinking 能力，带 think=True 直接 400。
+    不能因为这个把整句问话丢掉——退回不思考，答案照样给。
+    退回之后正文里常带着 <think> 标签，顺手剥掉再往上送。
+    """
+    global CAN_THINK
+    flag = bool(want_think and CAN_THINK)
+    try:
+        stream = _raw_stream(msgs, flag)
+        if flag:
+            yield from stream
+        else:
+            yield from strip_think(stream)
+    except OllamaError as exc:
+        text = str(exc)
+        if not flag or "does not support thinking" not in text:
+            print(f"[AI] local engine error: {type(exc).__name__} {text}")
+            raise
+        CAN_THINK = False
+        print("[AI] model has no thinking capability, retrying without think")
+        yield from strip_think(_raw_stream(msgs, False))
 
 
 def save(problem, answer, calls):
@@ -108,6 +238,9 @@ def save(problem, answer, calls):
         f.write("\n".join(lines) + "\n")
 
 
+CAN_THINK = model_can_think(MODEL)  # 起来先问一句：这模型会不会思考
+
+
 while True:
     try:
         problem = input('Please Enter the problem:')
@@ -117,7 +250,7 @@ while True:
         break
 
     system_text, do_think = think_setting()  # 档位每句现读，改了立刻算数
-    print(f"[AI] 收到提问，{len(problem)} 字")
+    print(f"[AI] got question, {len(problem)} chars")
 
     key, n = problem, 2
     while key in messages:
@@ -140,22 +273,14 @@ while True:
         cols = shutil.get_terminal_size().columns
         lines, line_w = 1, 0
 
-        label = "思考中..." if turn == 0 else "拉取数据中..."
-        print(f"[AI] 第 {turn + 1} 轮，{label}")
+        label = "thinking..." if turn == 0 else "fetching data..."
+        print(f"[AI] round {turn + 1}, {label}")
         for i in label:
             cprint(i, color="dark_grey", end="", flush=True)
             tm.sleep(0.1)
         print('\r', end="")
 
-        for chunk in ollama.chat(
-            model=MODEL,
-            messages=msgs,
-            tools=registry.definitions(),  # 每轮重新取，设置里刚改的权限立刻生效
-            stream=True,
-            think=do_think,
-            keep_alive=-1,  # 同上：常驻，退出时才释放
-            options={"num_ctx": int(CFG.get("token limit") or 8192), "num_predict": -1},
-        ):
+        for chunk in stream_chat(msgs, do_think):
             m = chunk.message
 
             if not started:
@@ -184,7 +309,7 @@ while True:
                     clear_lines(lines)
                     lines, line_w = 1, 0
 
-                    for i in "思考完毕":
+                    for i in "thought done":
                         cprint(i, color="dark_grey", end="", flush=True)
                         tm.sleep(0.1)
                     print('\r', end="")
@@ -232,11 +357,11 @@ while True:
 
     print()
     if not answer:
-        answer = "（工具调用次数超限，未能给出回答）"
+        answer = "(tool calls hit the limit, no answer produced)"
 
     save(problem, answer, calls)
-    print(f"[AI] 答案 {len(answer)} 字，工具调用 {len(calls)} 次，已写进 ai_out.txt")
-    cprint(f"[写入] {OUT_PATH}", color="dark_grey")
+    print(f"[AI] answer {len(answer)} chars, {len(calls)} tool calls, written to ai_out.txt")
+    cprint(f"[wrote] {OUT_PATH}", color="dark_grey")
 
     messages[key] = answer
     if len(messages) > 10:
