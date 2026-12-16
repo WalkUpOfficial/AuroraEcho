@@ -91,9 +91,9 @@ NAV_DUR_MS = 420  # 单条滑入时长
 
 TEXT_FAMILY = "Microsoft YaHei UI"
 LOG_FAMILY = "Consolas"  # 日志用等宽字，时间戳才对得齐；中文自动回退到雅黑
-# 日志行：[21:22:41:231] [VOICE/unpacking 12%]
+# 日志行：[21:22:41:231] [(VOICE)/(unpacking 12%)]
 NEW_LINE = re.compile(
-    r"^\[(\d{2}:\d{2}:\d{2}[.:]\d{3})\]\s*\[([A-Z][A-Z0-9_]{0,11})/(.*)\]\s*$"
+    r"^\[(\d{2}:\d{2}:\d{2}[.:]\d{3})\]\s*\[?\(?([A-Z][A-Z0-9_]{0,11})\)?/\(?(.*?)\)?\]?\s*$"
 )
 TEXT_PT = 15  # 条目字号
 TEXT_COLOR = QColor(201, 211, 221)  # 普通条目
@@ -3080,7 +3080,7 @@ class LogStream(QWidget):
             text = str(raw).rstrip()
             if not text:
                 continue
-            # 新格式：[21:22:41:231] [VOICE/正在解压 12%]
+            # 新格式：[21:22:41:231] [(VOICE)/(正在解压 12%)]
             head = NEW_LINE.match(text)
             if head:
                 parsed.append((head.group(1), head.group(3), head.group(2)))

@@ -1,13 +1,14 @@
 """日志：每一行都排成同一个样子，排查的时候一眼能扫。
 
 格式固定为：
-    [21:22:41:231] [VOICE/unpacking 12%]
+    [21:22:41:231] [(VOICE)/(unpacking 12%)]
 
 从左到右四段，缺一不可：
   1. 时间——方括号列表形式，时分秒毫秒一律用冒号隔开（没有逗号、没有小数点）；
-  2. 类型——另起一个方括号，主类，大写英文短词（LOAD / VOICE / AI / UI / ERR…），一眼看出是哪一块在动；
-  3. 一个斜杠，把类型和事情隔开；
-  4. 当前在做的事，默认英文，可在高级里切成中文。
+  2. 第二个方括号里分两格：圆括号包住「现在跑的模块」，大写英文短词
+     （LOAD / VOICE / AI / UI / ERR…），一眼看出是哪一块在动；
+  3. 一个斜杠，把模块和事隔开；
+  4. 又一个圆括号包住「当前在做的操作」，默认英文，可在高级里切成中文。
 
 装法分两种，但格式化一直都在：
   - 普通运行：只把控制台的字排成这个格式，不落盘；
@@ -106,9 +107,9 @@ _TAG_KIND = {
 _ASCII_KIND = re.compile(r"^[A-Z][A-Z0-9_]{0,11}$")
 _TAG = re.compile(r"^\[([^\[\]]{1,16})\]\s*(.*)$")
 _BAD = re.compile(r"失败|错误|异常|Error|Traceback|拒绝|无效|找不到")
-# 本模块自己排好的行：新格式（冒号毫秒 + 第二个方括号）、旧格式（点毫秒、单括号）都认
+# 本模块自己排好的行：新格式（冒号毫秒 + [(类型)/(事)]）、旧格式（点毫秒、单括号）都认
 _DONE = re.compile(
-    r"^\[\d{2}:\d{2}:\d{2}[:.]\d{3}\]\s*\[?[A-Z][A-Z0-9_]{0,11}/"
+    r"^\[\d{2}:\d{2}:\d{2}[:.]\d{3}\]\s*\[?\(?[A-Z][A-Z0-9_]{0,11}\)?/"
 )
 
 
@@ -137,12 +138,12 @@ def kind_task(line):
 
 
 def format_line(line):
-    """排成 [时间] [类型/事情]。空行原样返回空串。"""
+    """排成 [时间] [(类型)/(事情)]。空行原样返回空串。"""
     kind, task = kind_task(line)
     if kind is None:
         return task
     task = _tr(task)
-    return f"{stamp()} [{kind}/{task}]" if task else f"{stamp()} [{kind}/]"
+    return f"{stamp()} [({kind})/({task})]"
 
 
 def _write(out):
@@ -169,7 +170,7 @@ def say(kind, task):
     tag = str(kind).strip()
     if not _ASCII_KIND.match(tag):
         tag = _TAG_KIND.get(tag, "INFO")
-    _write(f"{stamp()} [{tag}/{_tr(task)}]")
+    _write(f"{stamp()} [({tag})/({_tr(task)})]")
 
 
 # 简写：写日志时少敲几个字，代码里读起来也顺
