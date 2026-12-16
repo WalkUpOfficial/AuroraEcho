@@ -136,6 +136,11 @@ DEFAULT_CONFIG = {
     "wake sound": True,
     "wake chime": True,
     "wake popup": True,
+    # 朗读：回答出来就念（引擎和音色在高级操作里选，这里只记开关）
+    "auto speak": True,
+    "custom tts": False,
+    "tts engine": "系统自带",
+    "tts voice": "",
     "ai provider": "Ollama（离线）",
     # 语言：界面一套、日志一套（日志默认英文，排查时句子短、扫得快）
     "language": "中文",
@@ -1763,17 +1768,20 @@ class AuroraEchoWindow(QWidget):
     def _speak(self, text):
         """答完念一遍。引擎和音色在高级操作里选，这里每句现读配置。"""
         print(f"[TTS] 准备朗读 {len(text)} 字")
-        if not self._cfg.get("auto speak", False):
+        if not self._cfg.get("auto speak", True):
+            print("[TTS] auto speak off, skip")
             return  # 自动朗读没开，就安静着
         mod = self._tts_module()
         if mod is None:
             return
         name = mod.engine(self._cfg)
         if name == "关闭":
+            print("[TTS] engine is off, skip")
             return
         body = mod.clean(text)
         if not body:
             return
+        print(f"[TTS] speaking {len(body)} chars via {name}")
         self._stop_speech()
         self._speech_text = body
         if name == "Edge TTS":

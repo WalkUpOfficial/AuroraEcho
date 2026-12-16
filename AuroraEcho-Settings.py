@@ -202,7 +202,7 @@ DEFAULT_CONFIG = {
     "ai provider": "Ollama（离线）",  # 当前用哪家
     "token limit": "8192",  # 单次最多吐多少 token（云端）
     "quota popup": True,  # 额度不够时弹窗
-    "auto speak": False,  # 自动朗读回答
+    "auto speak": True,  # 自动朗读回答
     "context limit": "40960",  # 上下文窗口
     "quota line": "85",  # 额度使用到这个百分比就提醒
     "api url": "http://127.0.0.1:11434",  # 接口地址（Ollama 也用它）

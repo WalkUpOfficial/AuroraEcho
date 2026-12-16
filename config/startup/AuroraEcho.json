@@ -49,7 +49,7 @@
     "lock screen": true,
     "debug log": true,
     "tts engine": "Edge TTS",
-    "tts voice": "",
+    "tts voice": "zh-CN-XiaoyiNeural",
     "hotkey": "Ctrl+Alt+Space",
     "params": {
         "WINDOW_WIDTH": "800",
@@ -74,7 +74,7 @@
     "wake word": "你好极光",
     "wake key": "Ctrl+Alt+Space",
     "wake popup": true,
-    "wake sound": false,
+    "wake sound": true,
     "wake chime": false,
     "wake icon": true,
     "theme": "桃花",
