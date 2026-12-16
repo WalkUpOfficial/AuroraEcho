@@ -39,6 +39,32 @@ _lock = threading.Lock()
 _packs = {}  # 语言 -> (mtime, {"ui": {}, "log": {}, "log_keys": [()]})
 _cfg_cache = {"mtime": None, "cfg": {}}
 _missing = set()  # 已经喊过"这句没翻"的中文原文，同一个只喊一次，别刷屏
+_cap = threading.local()  # 排日志期间临时接管告警，见 begin_capture()
+
+
+def begin_capture():
+    """开始接管漏翻告警：排格式的线程先攒着，由 logbook 排完这一行再统一写。
+
+    不接管的话，告警会 print 回 stdout → 又进 _Tee.write → 再查翻译，
+    拿着同一把锁绕回来，就地锁死。
+    """
+    _cap.pending = []
+
+
+def end_capture():
+    """结束接管，把攒下的漏翻原文交出去。"""
+    got = getattr(_cap, "pending", None)
+    _cap.pending = None
+    return got or []
+
+
+def _note_missing(text):
+    """记一条漏翻：正在排日志就攒着，平时就直接打一行告警。"""
+    pending = getattr(_cap, "pending", None)
+    if pending is not None:
+        pending.append(str(text))
+        return
+    print(f"[WARN] missing translation: {str(text)[:40]}")
 
 _CJK = re.compile(r"[\u3400-\u9fff]")  # 汉字：片段紧贴着它就算词内，别拆
 # 一整段连续的中文（含中文标点）：日志翻译按段走，一段一个词条
@@ -138,9 +164,41 @@ def ui(text):
         key = str(text)
         if key not in _missing:
             _missing.add(key)
-            print(f"[WARN] missing translation: {key[:40]}")
+            _note_missing(key)
         return text
     return hit
+
+
+def _quoted(body, start, end):
+    """这一段是不是夹在引号里。引号里的多半是用户自己的词（唤醒词、名字），原样留。"""
+    left = body[start - 1] if start > 0 else ""
+    right = body[end] if end < len(body) else ""
+    return left in "「“‘\"'" and right in "」”’\"'"
+
+
+def _by_quote(run, table):
+    """「在等『X』」这种：引号外那截照常查表，引号里原样留。
+
+    唤醒词是用户自己填的，什么字都可能有，整段一定查不到；
+    但前面的"在等"是固定词，能翻就翻，别让整句卡在中文上。
+    """
+    match = re.search(r"[「“‘\"'][^」”’\"']*[」”’\"']", run)
+    if not match:
+        return None
+    head, mid, tail = run[: match.start()], match.group(0), run[match.end() :]
+
+    def look(part):
+        for name in ("log", "ui"):
+            hit = table[name].get(part)
+            if hit is not None:
+                return hit
+        return None
+
+    h = "" if not head else look(head)
+    t = "" if not tail else look(tail)
+    if (head and h is None) or (tail and t is None):
+        return None
+    return f"{h or ''}{mid}{t or ''}"
 
 
 def log_text(text):
@@ -172,10 +230,17 @@ def log_text(text):
         run = match.group(0)
         picked = table["log"].get(run)
         if picked is None:
-            if run not in _missing:
-                _missing.add(run)
-                print(f"[WARN] missing translation: {run[:40]}")
-            picked = run
+            picked = table["ui"].get(run)  # 主题名这类只在界面表里挂着
+        if picked is None:
+            picked = _by_quote(run, table)
+        if picked is None:
+            if _quoted(body, match.start(), match.end()):
+                picked = run  # 引号里是用户自己的词，留着，也别喊漏翻
+            else:
+                if run not in _missing:
+                    _missing.add(run)
+                    _note_missing(run)
+                picked = run
         pieces.append(picked)
         pos = match.end()
     if pos < len(body):

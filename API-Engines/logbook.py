@@ -61,7 +61,10 @@ def _tr(text):
     except Exception:
         return text
 
-_lock = threading.Lock()
+# 必须是可重入锁：排格式时会去查翻译，翻译层发现漏翻又要打一行告警，
+# 那行告警还是会回到 write()。普通 Lock 会在同一个线程里自己把自己锁死——
+# 症状就是日志停在某一行，界面再也起不来。
+_lock = threading.RLock()
 _fh = None
 _installed = False
 _orig_out = None
@@ -340,17 +343,37 @@ class _Tee(io.TextIOBase):
         return len(text)
 
     def _emit(self, line):
-        out = format_line(line)
+        """一行排好格式：控制台一份、日志文件再一份。
+
+        查翻译时可能冒出「漏翻」告警。那行字不能直接 print——它绕回 write()
+        会跟当前这把锁撞上。所以先让 i18n 攒着，这一行写完再原样补出去。
+        """
+        capture = _i18n is not None
+        if capture:
+            try:
+                _i18n.begin_capture()
+            except Exception:
+                capture = False
+        try:
+            out = format_line(line)
+        finally:
+            warns = _i18n.end_capture() if capture else []
+        for item in warns:
+            self._raw(f"[WARN] missing translation: {item[:40]}")
         if not out:
             return
+        self._raw(out)
+
+    def _raw(self, text):
+        """原样写一行，不再过格式。内部专用，免得又排一遍排回自己。"""
         try:
-            self._orig.write(out + "\n")
+            self._orig.write(text + "\n")
             self._orig.flush()
         except Exception:
             pass
         if self._fh is not None:
             try:
-                self._fh.write(out + "\n")
+                self._fh.write(text + "\n")
                 self._fh.flush()
             except Exception:
                 pass

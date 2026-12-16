@@ -526,6 +526,15 @@ def blade(painter, center, angle, inner, length, width):
     painter.restore()
 
 
+def _theme_label(name):
+    """主题名按界面语言显示：日志里要英文，配置里存的是中文名。"""
+    try:
+        import i18n
+        return i18n.ui(name)
+    except Exception:
+        return name
+
+
 class OrbView(QWidget):
     """外观：中间一颗实心核，外面一圈瓣，听到声音就蠕动。
 
@@ -573,7 +582,7 @@ class OrbView(QWidget):
         self._level = max(0.0, min(1.0, float(value or 0)))
 
     def load_theme(self, name, video=""):
-        print(f"[THEME] 加载主题 {name}")
+        print(f"[THEME] loading theme {_theme_label(name)}")
         self._theme = name or "默认"
         if self._theme == "自定义 MP4":
             self._load_video(video)
@@ -969,8 +978,8 @@ class LoadingThread(QThread):
         self._unpack_voice()  # 先解语音模型：解压那 7 秒正好塞进加载阶段
         tray_ok = self._start_tray()
         model_ok = self._warm_model()
-        print(f"[LOAD] 加载线程结束：模型{'就绪' if model_ok else '没就绪'}，"
-              f"托盘{'起来了' if tray_ok else '没起来'}，用时 {time.perf_counter() - began:.2f} 秒")
+        print(f"[LOAD] loader finished: model {'ok' if model_ok else 'not ready'}, "
+              f"tray {'ok' if tray_ok else 'failed'}, took {time.perf_counter() - began:.2f} s")
         self.done.emit(model_ok, tray_ok)
 
     def _unpack_voice(self):
