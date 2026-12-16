@@ -2147,12 +2147,12 @@ def unload_model():
     优先走接口而不是 ollama 命令：这台机器的 ollama.exe 根本不在 PATH 里，
     以前每次都只能打印一句"释放失败"，模型其实一直挂着。
     """
-    print(f"[MODEL] 卸下 {model}")
     cfg = load_config()
     if not str(cfg.get("ai provider") or "").startswith("Ollama"):
         return  # 用云端的时候本地根本没有模型占着显存
 
     model = str(cfg.get("model") or MODEL)
+    print(f"[MODEL] unloading {model}")
     url = str(cfg.get("api url") or "http://127.0.0.1:11434").rstrip("/") + "/api/generate"
     try:
         body = json.dumps({"model": model, "keep_alive": 0}).encode("utf-8")
@@ -2161,10 +2161,10 @@ def unload_model():
         )
         with urllib.request.urlopen(request, timeout=5) as resp:
             resp.read()
-        print(f"[释放] 已卸下 {model}")
+        print(f"[MODEL] unloaded {model}")
         return
     except Exception as exc:
-        print("[释放] 接口不可用：", exc)
+        print(f"[MODEL] endpoint unavailable: {type(exc).__name__} {exc}")
 
     try:  # 接口不通再退回命令行，装没装进 PATH 看运气
         result = subprocess.run(
@@ -2174,11 +2174,11 @@ def unload_model():
             creationflags=subprocess.CREATE_NO_WINDOW,  # 别闪一个黑框
         )
         if result.returncode == 0:
-            print(f"[释放] ollama stop {model}")
+            print(f"[MODEL] ollama stop {model}")
         else:
-            print("[释放失败]", result.stderr.decode("utf-8", "replace").strip())
+            print("[MODEL] stop failed: " + result.stderr.decode("utf-8", "replace").strip())
     except Exception as exc:
-        print("[释放失败]", exc)
+        print(f"[MODEL] stop failed: {type(exc).__name__} {exc}")
 
 
 def purge_cache():
@@ -2190,7 +2190,7 @@ def purge_cache():
             shutil.rmtree(path, ignore_errors=True)
             count += 1
     if count:
-        print(f"[清理] 删掉 {count} 个 __pycache__")
+        print(f"[CLEAN] removed {count} __pycache__ dirs")
 
 
 def purge_model_cache(window=None):
