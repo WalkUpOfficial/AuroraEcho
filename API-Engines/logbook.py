@@ -1,24 +1,29 @@
 """日志：每一行都排成同一个样子，排查的时候一眼能扫。
 
-格式固定为：
-    [21:22:41] [VOICE/unpacking 12%]
+格式仿 Minecraft，固定为：
+    [21:22:41] [Load/ING] 正在加载模型
+    [21:22:41] [Reader/Files] Reading model files.
 
 从左到右三段，缺一不可：
   1. 时间——方括号列表形式，时分秒三节，冒号隔开，不带毫秒；
-  2. 第二个方括号里分两格：前半是「现在跑的模块」，大写英文短词
-     （LOAD / VOICE / AI / UI / ERR…），一眼看出是哪一块在动；
-  3. 一个斜杠，把模块和事隔开，后半是「当前在做的操作」，
-     默认英文，可在高级里切成中文。
+  2. 第二个方括号里分两格，一个斜杠隔开，两个词都抬头大写：
+     前半是「哪一块在动」——Load / Voice / Tool / Think / Window…
+     后半是「这件事的形态」——ing、ed 这类整词大写（ING / ED），
+     普通名词只把头一个字大写（Files / Model）。正在做写 ING，
+     做完了写 ED（话里出现 完成/已/就绪/成功… 就自动算做完）。
+  3. 一句人话，接在后面。
+
+想自己定那一格就写 print("[Reader/Files] Reading model files.")，
+斜杠两边原样给你抬头；不想管就照旧 print("[加载] 正在加载模型")，
+这里按 _TAG_KIND 认模块、按话里的字判 ING / ED。
 
 装法分两种，但格式化一直都在：
   - 普通运行：只把控制台的字排成这个格式，不落盘；
   - 设置 → 高级操作里打开「调试日志」：同样的字再抄一份进 logs/，按天切、留 7 天。
 
-类型不用每处手写：代码里照旧 print("[语音] xxx")，这里按 _TAG_KIND 换成 VOICE；
-也可以直接 print("[LOAD] xxx")，或者用 say("LOAD", "xxx") 精确指定。
-
-第 3 段的中英切换交给 i18n：日志里写中文，落盘前按 assets/languages 里的表换。
-换不出来就留着中文——总比把一句话丢了强。
+最后那句人话的中英切换交给 i18n（日志语言，跟界面语言各管各的）：
+日志里写中文，落盘前按 assets/languages 里的表换。换不出来就留着中文——
+总比把一句话丢了强。
 """
 
 import io
@@ -105,17 +110,94 @@ _TAG_KIND = {
 }
 
 _ASCII_KIND = re.compile(r"^[A-Z][A-Z0-9_]{0,11}$")
+# 想自己写模块/词形时用它：[Reader/Files]、[Load/ING]
+_PAIR = re.compile(r"^[A-Za-z][A-Za-z0-9_]*/[A-Za-z][A-Za-z0-9_]*$")
 _TAG = re.compile(r"^\[([^\[\]]{1,16})\]\s*(.*)$")
 _BAD = re.compile(r"失败|错误|异常|Error|Traceback|拒绝|无效|找不到")
-# 本模块自己排好的行：新格式（秒级 + [类型/事]）、老格式（带毫秒、带圆括号）都认
+# 本模块自己排好的行：新格式（秒级 + [Load/ING]）、老格式（带毫秒、带圆括号）都认
 _DONE = re.compile(
-    r"^\[\d{2}:\d{2}:\d{2}(?:[:.]\d{3})?\]\s*\[?\(?[A-Z][A-Z0-9_]{0,11}\)?/"
+    r"^\[\d{2}:\d{2}:\d{2}(?:[:.]\d{3})?\]\s*\[[^\[\]]*?/[^\[\]]*?\]"
 )
+
+# 类型 → 第二个方括号里那个「模块」的名字：首字母大写，像 Minecraft 的 [Server thread/INFO]
+_MODULE = {
+    "CONFIG": "Config",
+    "SETTINGS": "Settings",
+    "WAKE": "Wake",
+    "INPUT": "Input",
+    "STARTUP": "Startup",
+    "BOOT": "Boot",
+    "LOG": "Log",
+    "TTS": "Speak",
+    "THREAD": "Thread",
+    "SOUND": "Sound",
+    "KEY": "Key",
+    "VOICE": "Voice",
+    "STATE": "State",
+    "MODEL": "Model",
+    "TRAY": "Tray",
+    "TOOL": "Tool",
+    "AI": "Think",
+    "APP": "App",
+    "CLEAN": "Clean",
+    "LOAD": "Load",
+    "UI": "Window",
+    "ANIM": "Anim",
+    "THEME": "Theme",
+    "ERR": "Error",
+    "WARN": "Warn",
+    "PERM": "Perm",
+    "INFO": "Info",
+    "FILE": "File",
+    "CMD": "Cmd",
+    "NET": "Net",
+    "CLIP": "Clip",
+    "SURFACE": "Surface",
+    "PARAM": "Param",
+    "DOWNLOAD": "Download",
+    "I18N": "Lang",
+}
+
+# 话说里带这些词，就说明这件事办完了：动名词换成过去式（ING → ED）
+_ED_WORDS = re.compile(
+    r"完成|已|就绪|成功|结束|退出|好了|关闭|保存|清空|装好|挂上|收起|停住|"
+    r"done|ready|finished|ended|complete|loaded|closed|stopped|saved|wrote|registered|marked",
+    re.IGNORECASE,
+)
+# 英文小写过去式结尾（cleared / started）；大写的不算，免得把 United 当成完事
+_ED_SUFFIX = re.compile(r"\b(?!(?:need|speed|feed|indeed)\b)[a-z]{3,}ed\b")
+
+
+def _done(task):
+    """这句话像不像「已经做完了」。"""
+    text = task or ""
+    return bool(_ED_WORDS.search(text) or _ED_SUFFIX.search(text))
 
 
 def stamp(at=None):
     """时间戳：方括号列表，时分秒三节，不掺毫秒。"""
     return (at or datetime.now()).strftime("[%H:%M:%S]")
+
+
+def _title(word):
+    """一个词的样子：普通词只把头一个字抬起来，ing / ed 这类整词大写。"""
+    w = str(word).strip()
+    if not w:
+        return w
+    if w.lower() in ("ing", "ed"):
+        return w.upper()
+    return w[:1].upper() + w[1:]
+
+
+def shape(kind, task=""):
+    """拼第二个方括号：模块/词形。已经写成 Reader/Files 的原样抬一下头。"""
+    pair = _PAIR.match(kind or "")
+    if pair:
+        head, form = pair.group(0).split("/", 1)
+        return f"{_title(head)}/{_title(form)}"
+    module = _MODULE.get(kind) or _title(kind) or "Info"
+    done = kind in ("ERR", "WARN") or _done(task)
+    return f"{module}/{'ED' if done else 'ING'}"
 
 
 def kind_task(line):
@@ -128,7 +210,7 @@ def kind_task(line):
     match = _TAG.match(text)
     if match:
         tag, rest = match.group(1).strip(), match.group(2).strip()
-        if _ASCII_KIND.match(tag):
+        if _ASCII_KIND.match(tag) or _PAIR.match(tag):
             return tag, rest
         kind = _TAG_KIND.get(tag)
         if kind:
@@ -137,13 +219,18 @@ def kind_task(line):
     return ("ERR" if _BAD.search(text) else "INFO"), text
 
 
+def _tidy(text):
+    """一句话里不留两连空格（翻译按片段换完常留一道）。"""
+    return re.sub(r" {2,}", " ", str(text or "")).strip()
+
+
 def format_line(line):
-    """排成 [时间] [类型/事情]。空行原样返回空串。"""
+    """排成 [时间] [模块/词形] 事情。空行原样返回空串。"""
     kind, task = kind_task(line)
     if kind is None:
         return task
-    task = _tr(task)
-    return f"{stamp()} [{kind}/{task}]" if task else f"{stamp()} [{kind}/]"
+    task = _tidy(_tr(task))
+    return f"{stamp()} [{shape(kind, task)}] {task}".rstrip()
 
 
 def _write(out):
@@ -166,11 +253,12 @@ def _write(out):
 
 
 def say(kind, task):
-    """直接指定类型打一行。kind 可以是 VOICE 这种短词，也可以写中文（语音）。"""
+    """直接指定一块打一行。kind 写中文（语音）、短词（VOICE），或者 Reader/Files 这种模块对。"""
     tag = str(kind).strip()
-    if not _ASCII_KIND.match(tag):
+    if not (_ASCII_KIND.match(tag) or _PAIR.match(tag)):
         tag = _TAG_KIND.get(tag, "INFO")
-    _write(f"{stamp()} [{tag}/{_tr(task)}]")
+    task = _tidy(_tr(task))
+    _write(f"{stamp()} [{shape(tag, task)}] {task}".rstrip())
 
 
 # 简写：写日志时少敲几个字，代码里读起来也顺

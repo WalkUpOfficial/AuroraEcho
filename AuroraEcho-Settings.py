@@ -91,10 +91,8 @@ NAV_DUR_MS = 420  # 单条滑入时长
 
 TEXT_FAMILY = "Microsoft YaHei UI"
 LOG_FAMILY = "Consolas"  # 日志用等宽字，时间戳才对得齐；中文自动回退到雅黑
-# 日志行：[21:22:41] [VOICE/unpacking 12%]（老日志带毫秒或圆括号也认）
-NEW_LINE = re.compile(
-    r"^\[(\d{2}:\d{2}:\d{2})(?:[:.]\d{3})?\]\s*\[?\(?([A-Z][A-Z0-9_]{0,11})\)?/\(?(.*?)\)?\]?\s*$"
-)
+# 日志行：[21:22:41] [Load/ING] 正在加载模型（老日志带毫秒、带圆括号也认）
+NEW_LINE = re.compile(r"^\[(\d{2}:\d{2}:\d{2})(?:[:.]\d{3})?\]\s*\[([^\[\]]+)\]\s*(.*)$")
 TEXT_PT = 15  # 条目字号
 TEXT_COLOR = QColor(201, 211, 221)  # 普通条目
 TEXT_SELECTED = QColor(246, 250, 253)  # 选中条目
@@ -3044,21 +3042,22 @@ class LogStream(QWidget):
     TOTAL_MS = 1600
     SLIDE = 26  # 从左边滑进来的距离
     STAMP_W = 92
-    KIND_W = 100  # 类型那一格：SETTINGS 这种最长的也得整整齐齐放进去
-    # 类型配色：同一块功能同一个色，出错一律暖橙
+    KIND_W = 116  # 模块那一格：Settings/ING 这种最长的也得整整齐齐放进去
+    # 模块配色：同一块功能同一个色，出错一律暖橙
     KIND_COLOR = {
-        "ERR": (240, 179, 107),
-        "WARN": (240, 179, 107),
-        "VOICE": (124, 247, 208),
-        "TTS": (124, 247, 208),
-        "SOUND": (124, 247, 208),
-        "AI": (158, 140, 255),
-        "MODEL": (158, 140, 255),
-        "LOAD": (91, 209, 255),
-        "APP": (91, 209, 255),
-        "STATE": (91, 209, 255),
-        "WAKE": (91, 209, 255),
-        "UI": (91, 209, 255),
+        "Error": (240, 179, 107),
+        "Warn": (240, 179, 107),
+        "Voice": (124, 247, 208),
+        "Speak": (124, 247, 208),
+        "Sound": (124, 247, 208),
+        "Think": (158, 140, 255),
+        "Model": (158, 140, 255),
+        "Load": (91, 209, 255),
+        "Boot": (91, 209, 255),
+        "App": (91, 209, 255),
+        "State": (91, 209, 255),
+        "Wake": (91, 209, 255),
+        "Window": (91, 209, 255),
     }
 
     def __init__(self, parent):
@@ -3080,10 +3079,11 @@ class LogStream(QWidget):
             text = str(raw).rstrip()
             if not text:
                 continue
-            # 新格式：[21:22:41] [VOICE/正在解压 12%]
+            # 新格式：[21:22:41] [Load/ING] 正在加载模型
             head = NEW_LINE.match(text)
             if head:
-                parsed.append((head.group(1), head.group(3), head.group(2)))
+                kind = head.group(2).replace("(", "").replace(")", "").strip()
+                parsed.append((head.group(1), head.group(3), kind))
                 continue
             # 老日志（改格式之前写下的）：21:22:41.231 正文
             old, _, rest = text.partition(" ")
@@ -3195,14 +3195,15 @@ class LogStream(QWidget):
                     stamp,
                 )
             if kind:
-                rgb = self.KIND_COLOR.get(kind, (126, 139, 153))
+                block = kind.split("/")[0]
+                rgb = self.KIND_COLOR.get(block, (126, 139, 153))
                 painter.setPen(QColor(rgb[0], rgb[1], rgb[2], int(alpha * 0.95)))
                 painter.drawText(
                     QRectF(dx + self.STAMP_W, y, self.KIND_W, self.LINE_H),
                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                     f"[{kind}]",
                 )
-            warm = kind in ("ERR", "WARN") or any(
+            warm = kind.split("/")[0] in ("Error", "Warn") or any(
                 k in body for k in ("失败", "错误", "Error", "Traceback", "警告")
             )
             color = (240, 179, 107) if warm else (222, 232, 240)

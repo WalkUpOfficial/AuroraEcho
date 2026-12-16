@@ -95,7 +95,7 @@ class _Chain(io.RawIOBase):
 def model_parts():
     """按 .001 .002 的顺序取分卷，顺序错了拼出来就是坏的。"""
     parts = sorted(MODEL_DIR.glob(PARTS_GLOB))
-    print(f"[VOICE] 找到 {len(parts)} 个模型分卷")
+    print(f"[LOAD] 找到 {len(parts)} 个模型分卷")
     return parts
 
 
@@ -104,7 +104,7 @@ def _model_ready():
     try:
         ready = MODEL_FILE.exists() and MODEL_FILE.stat().st_size == MODEL_BYTES
         if ready:
-            print("[VOICE] 模型已在盘上，直接用")
+            print("[LOAD] 模型已在盘上，直接用")
         return ready
     except OSError:
         return False
@@ -120,7 +120,7 @@ def _drop_stale_parts(max_age=3600):
         try:
             if time.time() - leftover.stat().st_mtime > max_age:
                 leftover.unlink()
-                print("[语音] 清掉残留的解压临时文件", leftover.name)
+                print("[LOAD] 清掉残留的解压临时文件", leftover.name)
         except OSError:
             pass
 
@@ -151,7 +151,7 @@ def ensure_model(on_status=None):
             f"{MODEL_FILE.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.part"
         )
         say("正在解压语音模型...")
-        print(f"[VOICE] 开始解压语音模型，临时文件 {temp.name}")
+        print(f"[LOAD] 开始解压语音模型，临时文件 {temp.name}")
         total = 0
         last = -10
         try:
@@ -168,7 +168,7 @@ def ensure_model(on_status=None):
                         say(f"正在解压语音模型 {min(percent, 99)}%")
             if total != MODEL_BYTES:
                 raise ValueError(f"解压后 {total} 字节，应为 {MODEL_BYTES}")
-            print(f"[VOICE] 解压完成，{total} 字节，开始换名")
+            print(f"[LOAD] 解压完成，{total} 字节，开始换名")
 
             # 另一个实例可能正把这份 onnx 映射着（识别器会把文件占住），
             # 这时换名会报 WinError 32；它要是正好解完并换走了我们那份，
@@ -210,7 +210,7 @@ def purge_model(verbose=True):
     用户自己换过模型的话不动它。
     """
     removed = []
-    print("[VOICE] 退出清理：准备删掉解压出来的模型")
+    print("[LOAD] 退出清理：准备删掉解压出来的模型")
     for leftover in MODEL_DIR.glob("model.int8.onnx.*.part"):
         try:
             # 自己留下的残渣随手清；别的进程刚写出来的（一分钟内）别碰，

@@ -47,7 +47,7 @@
     "surface control": true,
     "custom tts": false,
     "lock screen": true,
-    "debug log": false,
+    "debug log": true,
     "tts engine": "系统自带",
     "tts voice": "",
     "hotkey": "Ctrl+Alt+Space",
