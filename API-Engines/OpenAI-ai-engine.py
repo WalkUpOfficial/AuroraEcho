@@ -12,6 +12,7 @@ from pathlib import Path
 NAME = "OpenAI"
 BASE_URL = "https://api.openai.com/v1"
 MODEL = "gpt-4o-mini"  # 便宜、够用，想换在设置里填别的模型名
+print(f"[AI] {NAME} 引擎就绪，默认模型 {MODEL}")
 
 _name = "ae_loop_openai"
 _spec = importlib.util.spec_from_file_location(

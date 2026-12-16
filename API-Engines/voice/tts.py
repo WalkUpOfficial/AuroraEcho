@@ -42,6 +42,7 @@ def _powershell():
     found = shutil.which("powershell") or shutil.which("powershell.exe")
     if found:
         return found
+    print(f"[TTS] PATH 里没有 powershell，用系统目录那份：{_PS_FALLBACK}")
     return str(_PS_FALLBACK) if _PS_FALLBACK.exists() else "powershell"
 
 
@@ -71,6 +72,7 @@ def system_voices():
     try:
         import winreg
     except Exception:
+        print("[TTS] 没有 winreg，只能退回默认嗓子")
         return ["Microsoft Huihui Desktop"]
     roots = (
         (r"SOFTWARE\Microsoft\Speech\Voices\Tokens", winreg.KEY_READ | winreg.KEY_WOW64_64KEY),
@@ -91,12 +93,14 @@ def system_voices():
                         continue
         except OSError:
             continue
+    print(f"[TTS] 本机 SAPI 语音 {len(names)} 个")
     return names or ["Microsoft Huihui Desktop"]
 
 
 def clean(text):
     """念之前洗一遍：代码块整段丢掉，剩下的 Markdown 符号摘干净。"""
     body = str(text or "")
+    before = len(body)
     body = re.sub(r"```.*?```", "（这里有一段代码，我就不念了）", body, flags=re.S)
     body = re.sub(r"`([^`]*)`", r"\1", body)
     body = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", body)
@@ -108,7 +112,9 @@ def clean(text):
     body = body.replace("**", "").replace("__", "").replace("~~", "")
     body = re.sub(r"[ \t]+", " ", body)
     body = re.sub(r"\n{2,}", "\n", body)
-    return body.strip()
+    body = body.strip()
+    print(f"[TTS] 洗完稿子：{before} 字 → {len(body)} 字")
+    return body
 
 
 def speak_system(text, voice=""):
@@ -119,10 +125,12 @@ def speak_system(text, voice=""):
     text = (text or "").strip()
     if not text:
         return None
+    print(f"[TTS] 系统嗓子开念，{len(text)} 字，音色 {voice or '默认'}")
     tmp = Path(tempfile.gettempdir()) / f"ae_tts_{os.getpid()}_{int(time.time() * 1000)}.txt"
     try:
         tmp.write_text(text, encoding="utf-8")
-    except OSError:
+    except OSError as exc:
+        print(f"[ERR] TTS 临时稿写不下去：{exc}")
         return None
 
     safe_tmp = str(tmp).replace("'", "''")
@@ -138,14 +146,16 @@ def speak_system(text, voice=""):
         f"Remove-Item -LiteralPath '{safe_tmp}' -ErrorAction SilentlyContinue"
     )
     try:
-        return subprocess.Popen(
+        proc = subprocess.Popen(
             [_powershell(), "-NoProfile", "-NonInteractive", "-Command", script],
             creationflags=_NO_WINDOW,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        print(f"[TTS] 系统嗓子进程已起，pid {proc.pid}")
+        return proc
     except Exception as exc:
-        print("[朗读] 系统 TTS 起不来：", exc)
+        print("[TTS] 系统 TTS 起不来：", exc)
         try:
             tmp.unlink()
         except OSError:
@@ -158,6 +168,8 @@ def synth_edge(text, voice=DEFAULT_EDGE_VOICE):
     text = (text or "").strip()
     if not text:
         return ""
+    print(f"[TTS] Edge 合成，{len(text)} 字，音色 {voice}")
+    began = time.perf_counter()
     import edge_tts  # 只在真要用的时候才 import，没装也不影响系统朗读
 
     out = Path(tempfile.gettempdir()) / f"ae_edge_{os.getpid()}_{int(time.time() * 1000)}.mp3"
@@ -168,5 +180,7 @@ def synth_edge(text, voice=DEFAULT_EDGE_VOICE):
 
     asyncio.run(run())
     if not out.exists() or out.stat().st_size == 0:
+        print("[ERR] Edge 没产出音频")
         raise RuntimeError("Edge TTS 没有产出音频")
+    print(f"[TTS] Edge 音频就绪，{out.stat().st_size} 字节，用时 {time.perf_counter() - began:.2f} 秒")
     return str(out)

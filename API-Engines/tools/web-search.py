@@ -24,12 +24,14 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
 
 def run(query, count=5):
     count = max(1, min(int(count or 5), 10))
+    print(f"[NET] 搜索「{query}」，要 {count} 条")
     url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(query)
     try:
         req = urllib.request.Request(url, headers={"User-Agent": UA})
         with urllib.request.urlopen(req, timeout=20) as resp:
             html = resp.read().decode("utf-8", errors="replace")
     except Exception as e:
+        print(f"[ERR] 搜索请求失败：{e}")
         return f"（搜索失败，可能是网络连不通：{e}）"
 
     soup = BeautifulSoup(html, "html.parser")
@@ -47,4 +49,5 @@ def run(query, count=5):
         desc = snippet.get_text(" ", strip=True) if snippet else ""
         out.append(f"{len(out) + 1}. {title}\n   {href}\n   {desc}")
 
+    print(f"[NET] 收到 {len(out)} 条")
     return "\n".join(out) if out else "（没搜到结果，可能被拦了）"

@@ -91,7 +91,10 @@ NAV_DUR_MS = 420  # 单条滑入时长
 
 TEXT_FAMILY = "Microsoft YaHei UI"
 LOG_FAMILY = "Consolas"  # 日志用等宽字，时间戳才对得齐；中文自动回退到雅黑
-NEW_LINE = re.compile(r"^\[(\d{2}:\d{2}:\d{2}\.\d{3})\]\s*\[([A-Z0-9_]{1,12})\]/?(.*)$")
+# 日志行：[21:22:41:231] [VOICE/unpacking 12%]
+NEW_LINE = re.compile(
+    r"^\[(\d{2}:\d{2}:\d{2}[.:]\d{3})\]\s*\[([A-Z][A-Z0-9_]{0,11})/(.*)\]\s*$"
+)
 TEXT_PT = 15  # 条目字号
 TEXT_COLOR = QColor(201, 211, 221)  # 普通条目
 TEXT_SELECTED = QColor(246, 250, 253)  # 选中条目
@@ -237,6 +240,9 @@ DEFAULT_CONFIG = {
     # ---- 外观页 ----
     "theme": "默认",  # 默认 / 桃花 / 波浪 / 自定义 MP4
     "theme video": "",  # 自定义 MP4 的路径
+    # ---- 语言：界面一套、日志一套（日志默认英文） ----
+    "language": "中文",  # 界面语言：中文 / English
+    "log language": "English",  # 日志语言：中文 / English
 }
 
 # 启动页每一行：(配置键, 名称, 说明)
@@ -293,11 +299,16 @@ ADV_ITEMS = (
 )
 ADV_ROW_H = 66  # 开关行每行高度
 
-# 高级页下半截：朗读引擎与音色，两个下拉，跟上面的开关同一套行距
+# 高级页下半截：日志语言 + 朗读引擎 / 音色，三个下拉，跟上面的开关同一套行距
+LOG_ITEMS = (
+    ("log language", "日志语言", "日志里那半句写中文还是英文；类型和斜杠不跟着变"),
+)
 TTS_ITEMS = (
     ("tts engine", "朗读引擎", "回答念出来用哪套嗓子；Edge 最自然，但要联网"),
     ("tts voice", "朗读音色", "Edge 走在线音色，系统走本机装好的语音"),
 )
+# 三行下拉按这个顺序从上往下排：先语言，再嗓子
+CHOICE_ITEMS = LOG_ITEMS + TTS_ITEMS
 TTS_ROW_H = 62
 HOTKEY_W = 190  # 快捷键控件宽度
 HOTKEY_H = 30
@@ -326,6 +337,7 @@ THEME_GAP = 12  # 卡片间距
 THEME_PREVIEW = 56  # 卡片里那个小样的边长
 THEME_PATH_TOP_GAP = 18  # 卡片区到"视频文件"那行的距离
 THEME_PATH_H = 34
+LANG_ROW_H = 62  # 外观页顶上"界面语言"那行的高度
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "AuroraEcho"
@@ -333,6 +345,7 @@ RUN_NAME = "AuroraEcho"
 
 def load_config():
     """读配置，缺键补默认，坏值丢掉——不认识的自定义键原样留着。"""
+    print("[CONFIG] 读取配置")
     cfg = dict(DEFAULT_CONFIG)
     try:
         raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -356,6 +369,7 @@ def load_config():
 
 def save_config(cfg):
     """先写临时文件再替换，避免写到一半断电留个半截 JSON。"""
+    print("[CONFIG] 写配置")
     try:
         CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
         temp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
@@ -372,6 +386,7 @@ def save_config(cfg):
 
 def load_wake_word():
     """唤醒词存在 config/ListenKeyWords.json，和听写模块共用一份。"""
+    print("[WAKE] 读唤醒词")
     try:
         text = json.loads(WAKE_FILE.read_text(encoding="utf-8")).get("key", "")
         text = (text or "").replace(" ", "").strip()
@@ -382,12 +397,14 @@ def load_wake_word():
 
 def clean_wake_word(text):
     """只留字：空格、标点、换行都不算，太短就退回默认。"""
+    print(f"[WAKE] 清洗唤醒词 {text[:20]!r}")
     keep = "".join(ch for ch in str(text) if not ch.isspace() and ch not in "，。、！？,.'\"")
     return keep if len(keep) >= 2 else WAKE_DEFAULT
 
 
 def save_wake_word(text):
     """写回 ListenKeyWords.json，同时把副本记进主配置，方便别处引用。"""
+    print(f"[WAKE] 保存唤醒词 {text[:20]!r}")
     word = clean_wake_word(text)
     try:
         WAKE_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -406,6 +423,7 @@ def self_command():
     打包成 exe 之后就是 exe 本身；现在还是脚本，就直接指向 AuroraEcho.py，
     交给系统的 .py 关联去起，不再绕 pythonw.exe。
     """
+    print("[STARTUP] 拼自启命令")
     if getattr(sys, "frozen", False):
         return f'"{Path(sys.executable)}"'
     return f'"{Path(__file__).resolve().with_name("AuroraEcho.py")}"'
@@ -413,6 +431,7 @@ def self_command():
 
 def set_auto_start(enabled):
     """开机自启：往 HKCU 的 Run 项里写一条命令，不需要管理员。"""
+    print(f"[STARTUP] 开机自启 {'打开' if enabled else '关掉'}")
     try:
         import winreg
     except ImportError:
@@ -552,6 +571,7 @@ class NavList(QWidget):
         self.update()
 
     def start(self):
+        print("[ANIM] 条目开始滑入")
         self._anim = Motion(
             self, lambda v: setattr(self, "progress", v), self._total
         ).start()
@@ -606,6 +626,7 @@ class NavList(QWidget):
 
     def _select(self, index):
         """选中框平滑滑到新位置，不是瞬移。"""
+        print(f"[UI] 选中栏目 {index}")
         if index == self._current:
             return
         self._current = index
@@ -681,7 +702,7 @@ class NavList(QWidget):
             painter.drawText(
                 rect.adjusted(24, 0, -12, 0),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                name,
+                T(name),
             )
 
 
@@ -801,6 +822,7 @@ class Toggle(QWidget):
         return self._checked
 
     def setChecked(self, checked, notify=True):
+        print(f"[UI] 开关拨到 {checked}")
         checked = bool(checked)
         if checked == self._checked:
             return
@@ -931,6 +953,7 @@ class BasePage(QWidget):
         位移只留 18px：位置动画是一格一格走的，走得越少越看不出来，
         真正的细全靠透明度（它是连续量，没有台阶）。
         """
+        print(f"[ANIM] 页面进场 {self._title}")
         self._stop_anim()
         self.show()
         self._set_motion(shift_x=0.0, rise=PAGE_RISE, depth=1.0)
@@ -950,6 +973,7 @@ class BasePage(QWidget):
 
     def fade_out(self):
         """退场：轻轻往右让一点、慢慢淡下去，和新页的浮现完全同步。"""
+        print(f"[ANIM] 页面退场 {self._title}")
         self._stop_anim()
         if self._fx.opacity() <= 0.01:
             self.hide()
@@ -996,7 +1020,7 @@ class BasePage(QWidget):
         painter.drawText(
             QRectF(PAGE_PAD, TITLE_TOP, CONTENT_W, TITLE_HEIGHT),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            self._title,
+            T(self._title),
         )
 
 
@@ -1065,6 +1089,7 @@ class SettingsPage(BasePage):
         self.update()
 
     def _on_toggle(self, key, value):
+        print(f"[SETTINGS] 开关 {key} = {value}")
         self._cfg[key] = value
         if key == self._master:
             self._refresh_enabled()  # 总开关拨动，立刻处理下面那堆的可用状态
@@ -1094,7 +1119,7 @@ class SettingsPage(BasePage):
             painter.drawText(
                 QRectF(PAGE_PAD, top + (10 if desc else centered), width, 24),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                name,
+                T(name),
             )
 
             if desc:
@@ -1106,7 +1131,7 @@ class SettingsPage(BasePage):
                 painter.drawText(
                     QRectF(PAGE_PAD, top + 34, width, 20),
                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                    desc,
+                    T(desc),
                 )
 
         if self._note:
@@ -1116,7 +1141,7 @@ class SettingsPage(BasePage):
             painter.drawText(
                 QRectF(PAGE_PAD, ROW_TOP + len(self._items) * self._row_h + 6, width + 24, 22),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                self._note,
+                T(self._note),
             )
 
 
@@ -1171,6 +1196,7 @@ def load_engine_module(rel_path, name):
 
     装过的留在 sys.modules 里，第二次直接取，避免重复执行顶层的活。
     """
+    print(f"[MODULE] 装载 {name}")
     if name in sys.modules:
         return sys.modules[name]
     path = ENGINE_ROOT / rel_path
@@ -1185,8 +1211,34 @@ def load_engine_module(rel_path, name):
 _PARKED = []
 
 
+_I18N = None
+
+
+def i18n_module():
+    """语言包模块：界面文案和日志文案共用一份，翻译表在 assets/languages/。"""
+    global _I18N
+    if _I18N is not None:
+        return _I18N
+    try:
+        _I18N = load_engine_module("API-Engines/i18n.py", "ae_i18n")
+    except Exception as exc:
+        print("[语言] 装不上语言模块：", exc)
+    return _I18N
+
+
+def T(text):
+    """界面文案过一遍翻译：中文模式原样返回，英文模式查表。
+
+    页面上的字都是在 paintEvent 里现画的，所以语言一换，重画一遍就全变了，
+    不用把整个窗口重建。
+    """
+    mod = i18n_module()
+    return mod.ui(text) if mod is not None else text
+
+
 def logbook_module():
     """日志模块：设置窗自己也用同一份，开关一动就能就地生效。"""
+    print("[LOG] 装载日志模块")
     try:
         return load_engine_module("API-Engines/logbook.py", "ae_logbook")
     except Exception as exc:
@@ -1196,6 +1248,7 @@ def logbook_module():
 
 def tts_module():
     """朗读模块：下拉的选项、本机有哪些语音，都从它这儿问。"""
+    print("[TTS] 装载朗读模块")
     try:
         return load_engine_module("API-Engines/voice/tts.py", "ae_tts")
     except Exception as exc:
@@ -1210,6 +1263,7 @@ def park_thread(thread, wait_ms=1500):
     先给一点时间让它自己收尾；还不完就摘掉父对象、留个引用，
     让它在后台跑完，而不是在窗口析构时被硬砍。
     """
+    print("[THREAD] 线程先寄住，让它自己跑完")
     if thread is None:
         return
     try:
@@ -1269,6 +1323,7 @@ class Choice(QWidget):
         super().leaveEvent(event)
 
     def mousePressEvent(self, event):
+        print(f"[UI] 点开选择框 {self._text}")
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
         super().mousePressEvent(event)
@@ -1355,6 +1410,7 @@ class Popup(QWidget):
 
     def close(self):
         """淡出去再删，别"啪"一下没了。"""
+        print("[UI] 关闭下拉")
         if self._closing:
             return
         self._closing = True
@@ -1559,6 +1615,7 @@ class EngineProbe(QThread):
     ready = pyqtSignal(dict)
 
     def run(self):
+        print("[AI] 探测本机模型")
         info = {"vram": 0.0, "usable": 0.0, "alive": False, "installed": [], "catalog": [], "error": ""}
         try:
             sysinfo = load_engine_module("API-Engines/download-ai/system-info.py", "ae_system_info")
@@ -1582,6 +1639,7 @@ class EnginePull(QThread):
         self._model = model
 
     def run(self):
+        print("[MODEL] 开始下载模型")
         try:
             puller = load_engine_module("API-Engines/download-ai/pull-model.py", "ae_pull_model")
             puller.pull(self._model)
@@ -1735,12 +1793,14 @@ class EnginePage(BasePage):
     # ---------------- 写入 ----------------
     def _apply_change(self, key, value):
         """所有改动都走这里：先落盘，换服务商就整页重排。"""
+        print(f"[SETTINGS] 引擎设置 {key} = {value!r}")
         self._cfg[key] = value
         self._save_cb(key, value)
         if key == "ai provider":
             self._build()
 
     def _save_field(self, key, text):
+        print(f"[SETTINGS] 填写 {key} = {text!r}")
         self._cfg[key] = text.strip()
         self._on_change(key, self._cfg[key])
 
@@ -1750,6 +1810,7 @@ class EnginePage(BasePage):
 
     # ---------------- 下拉 ----------------
     def _open_choice(self, key):
+        print(f"[UI] 打开下拉 {key}")
         widget = self._choices.get(key)
         if widget is None or self._win is None:
             return
@@ -1786,11 +1847,13 @@ class EnginePage(BasePage):
         下载线程尤其不能等——一个 5GB 模型能拉十分钟，等不起，
         所以 park_thread 只在很短时间里等一下，没完就摘掉父对象让它继续跑。
         """
+        print("[THREAD] 引擎页收尾")
         park_thread(getattr(self, "_probe", None))
         park_thread(getattr(self, "_pull", None))
 
     # ---------------- 探测 ----------------
     def _probe_now(self):
+        print("[AI] 探测 Ollama")
         self._info = self._info or {}
         probe = EngineProbe(self)
         probe.ready.connect(self._on_probe)
@@ -1798,6 +1861,7 @@ class EnginePage(BasePage):
         self._probe = probe
 
     def _on_probe(self, info):
+        print("[AI] 探测结果回来")
         self._info = info
         if self._shop is not None:
             if info.get("catalog"):
@@ -1822,6 +1886,7 @@ class EnginePage(BasePage):
 
     # ---------------- 下载 ----------------
     def _shop_pick(self, name):
+        print(f"[MODEL] 选中模型 {name}")
         installed = set(self._info.get("installed") or [])
         if name in installed:
             self._cfg["model"] = name
@@ -1877,7 +1942,7 @@ class EnginePage(BasePage):
             painter.drawText(
                 QRectF(PAGE_PAD, top + (10 if desc else (ENGINE_ROW_H - 24) / 2), width, 24),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                label,
+                T(label),
             )
             if desc:
                 painter.setFont(desc_font)
@@ -1885,7 +1950,7 @@ class EnginePage(BasePage):
                 painter.drawText(
                     QRectF(PAGE_PAD, top + 34, width, 20),
                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                    desc,
+                    T(desc),
                 )
 
         if self._is_local() and self._shop is not None:
@@ -1895,14 +1960,14 @@ class EnginePage(BasePage):
             painter.drawText(
                 QRectF(PAGE_PAD, self._shop_top, self._content_width(), 26),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                "模型商店",
+                T("模型商店"),
             )
             vram = self._info.get("vram", 0.0)
             usable = self._info.get("usable", 0.0)
             if vram:
-                hint = f"显存 {vram:.0f}G，留 2G 余量后可用 {usable:.0f}G"
+                hint = T("显存 {}G，留 2G 余量后可用 {}G").format(vram, usable)
             else:
-                hint = "没读到大显存，全部放开，自己掂量"
+                hint = T("没读到大显存，全部放开，自己掂量")
             if not self._info.get("alive", True):
                 hint += " · Ollama 没在跑"
             painter.setFont(QFont(TEXT_FAMILY, 8))
@@ -1934,6 +1999,7 @@ class HotkeyField(QWidget):
         self.update()
 
     def mousePressEvent(self, event):
+        print("[KEY] 开始录制快捷键")
         if event.button() == Qt.MouseButton.LeftButton:
             self._capturing = True
             self.setFocus()
@@ -1947,6 +2013,7 @@ class HotkeyField(QWidget):
         super().focusOutEvent(event)
 
     def keyPressEvent(self, event):
+        print("[KEY] 录到一个键")
         if not self._capturing:
             return super().keyPressEvent(event)
 
@@ -2059,6 +2126,7 @@ class ParamList(QWidget):
         super().mousePressEvent(event)
 
     def _open_editor(self, index):
+        print(f"[UI] 打开常量编辑 {index}")
         self._commit()  # 上一行还在改就先存掉，再开新的
         _, text, _ = self._items[index]
         top = index * PARAM_ROW_H - self._offset
@@ -2081,6 +2149,7 @@ class ParamList(QWidget):
         editor.deleteLater()
 
     def _commit(self):
+        print("[SETTINGS] 提交常量修改")
         if self._editor is None:
             return
         text = self._editor.text().strip()
@@ -2148,6 +2217,7 @@ def read_constants(paths):
 
     只用 ast 读字面量，不 import、不执行，所以文件里有什么都不怕。
     """
+    print("[CONFIG] 读源码里的常量")
     out, seen = [], set()
     for path in paths:
         try:
@@ -2196,9 +2266,9 @@ class AdvancedPage(BasePage):
             self._toggles[key] = toggle
             self._movers[key] = (toggle, 0, 0, TOGGLE_W, TOGGLE_H)
 
-        # 朗读引擎 / 音色：两个下拉，选项随引擎变
+        # 日志语言 / 朗读引擎 / 音色：三个下拉，选项随引擎变
         self._choices = {}
-        for key, _, _ in TTS_ITEMS:
+        for key, _, _ in CHOICE_ITEMS:
             widget = Choice(self._choice_text(key), self)
             widget.clicked.connect(lambda k=key: self._open_choice(k))
             self._choices[key] = widget
@@ -2221,6 +2291,7 @@ class AdvancedPage(BasePage):
 
     # ---------------- 写入 ----------------
     def _on_toggle(self, key, value):
+        print(f"[SETTINGS] 高级开关 {key} = {value}")
         self._cfg[key] = value
         self._on_change(key, value)  # 先把配置落盘，日志开关要按盘上的值判断
         if key == "debug log":
@@ -2228,6 +2299,7 @@ class AdvancedPage(BasePage):
 
     def _apply_log(self, value):
         """调试日志一开一关就地生效：设置窗自己这份立刻装/卸。"""
+        print(f"[LOG] 调试日志 {'开' if value else '关'}")
         mod = logbook_module()
         if mod is None:
             return
@@ -2237,10 +2309,12 @@ class AdvancedPage(BasePage):
             mod.stop()
 
     def _on_hotkey(self, text):
+        print(f"[KEY] 快捷键改为 {text}")
         self._cfg["hotkey"] = text
         self._on_change("hotkey", text)
 
     def _on_param(self, name, text):
+        print(f"[SETTINGS] 常量 {name} = {text!r}")
         table = self._cfg.get("params")
         if not isinstance(table, dict):
             table = {}
@@ -2248,9 +2322,11 @@ class AdvancedPage(BasePage):
         table[name] = text
         self._on_change("params", table)
 
-    # ---------------- 朗读引擎 ----------------
+    # ---------------- 下拉：日志语言 / 朗读 ----------------
     def _choice_text(self, key):
-        """下拉里显示什么：引擎存原名，音色存 id/语音名，显示成人能读的。"""
+        """下拉里显示什么：语言存原名，引擎存原名，音色存 id/语音名，显示成人能读的。"""
+        if key == "log language":
+            return str(self._cfg.get("log language") or "English")
         mod = tts_module()
         if key == "tts engine":
             return str(self._cfg.get("tts engine") or "系统自带")
@@ -2261,8 +2337,7 @@ class AdvancedPage(BasePage):
         return voice or "系统默认"
 
     def _open_choice(self, key):
-        mod = tts_module()
-        if mod is None or self._win is None:
+        if self._win is None:
             return
         try:
             if self._win._popup is not None:  # 上一个还开着就先收掉，别叠一块
@@ -2270,22 +2345,34 @@ class AdvancedPage(BasePage):
         except RuntimeError:
             pass
         self._win._popup = None
-        if key == "tts engine":
-            options = list(mod.ENGINES)
-            values = list(mod.ENGINES)
-            now = str(self._cfg.get("tts engine") or "系统自带")
+
+        mod = None
+        if key == "log language":
+            # 日志语言不依赖嗓子那套：中文 / English 两选一
+            lang_mod = i18n_module()
+            options = list(getattr(lang_mod, "UI_LANGUAGES", ("中文", "English")))
+            values = list(options)
+            now = str(self._cfg.get("log language") or "English")
         else:
-            engine = str(self._cfg.get("tts engine") or "系统自带")
-            if engine == "Edge TTS":
-                options = [label for label, _ in mod.EDGE_VOICES]
-                values = [value for _, value in mod.EDGE_VOICES]
-                now = mod.edge_voice(self._cfg)
-            elif engine == "系统自带":
-                options = mod.system_voices()
-                values = list(options)
-                now = str(self._cfg.get("tts voice") or options[0])
+            mod = tts_module()
+            if mod is None:
+                return
+            if key == "tts engine":
+                options = list(mod.ENGINES)
+                values = list(mod.ENGINES)
+                now = str(self._cfg.get("tts engine") or "系统自带")
             else:
-                return  # 关着就别让人挑嗓子
+                engine = str(self._cfg.get("tts engine") or "系统自带")
+                if engine == "Edge TTS":
+                    options = [label for label, _ in mod.EDGE_VOICES]
+                    values = [value for _, value in mod.EDGE_VOICES]
+                    now = mod.edge_voice(self._cfg)
+                elif engine == "系统自带":
+                    options = mod.system_voices()
+                    values = list(options)
+                    now = str(self._cfg.get("tts voice") or options[0])
+                else:
+                    return  # 关着就别让人挑嗓子
         if not options:
             return
         current = values.index(now) if now in values else 0
@@ -2304,6 +2391,9 @@ class AdvancedPage(BasePage):
                 self._cfg["tts voice"] = ""
                 self._on_change("tts voice", "")
                 self._choices["tts voice"].setText(self._choice_text("tts voice"))
+            elif k == "log language":
+                # 下一行日志就按新语言写：logbook 每次都现读配置
+                print(f"[日志] 语言切换为 {value}")
 
         popup.picked.connect(picked)
 
@@ -2311,11 +2401,11 @@ class AdvancedPage(BasePage):
     def _rows_bottom(self):
         return ROW_TOP + len(ADV_ITEMS) * ADV_ROW_H
 
-    def _tts_top(self, index):
+    def _choice_top(self, index):
         return self._rows_bottom() + 10 + index * TTS_ROW_H
 
     def _hotkey_top(self):
-        return self._tts_top(len(TTS_ITEMS)) + 12
+        return self._choice_top(len(CHOICE_ITEMS)) + 12
 
     def _list_top(self):
         # 30 录制框 + 22 说明 + 54 分割线和两行提示，别让字压到框或第一行上
@@ -2331,11 +2421,11 @@ class AdvancedPage(BasePage):
                 TOGGLE_W,
                 TOGGLE_H,
             )
-        for i, (key, _, _) in enumerate(TTS_ITEMS):
+        for i, (key, _, _) in enumerate(CHOICE_ITEMS):
             self._movers[key] = (
                 self._choices[key],
                 PAGE_PAD + width - CHOICE_W,
-                self._tts_top(i) + 14,
+                self._choice_top(i) + 14,
                 CHOICE_W,
                 30,
             )
@@ -2375,7 +2465,7 @@ class AdvancedPage(BasePage):
             painter.drawText(
                 QRectF(PAGE_PAD, top + (10 if desc else centered), width, 24),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                name,
+                T(name),
             )
             if desc:
                 painter.setFont(desc_font)
@@ -2383,18 +2473,18 @@ class AdvancedPage(BasePage):
                 painter.drawText(
                     QRectF(PAGE_PAD, top + 34, width, 20),
                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                    desc,
+                    T(desc),
                 )
 
-        # 朗读引擎 / 音色两行：右边是下拉，左边照旧写标题和说明
-        for i, (key, name, desc) in enumerate(TTS_ITEMS):
-            top = self._tts_top(i)
+        # 日志语言 / 朗读引擎 / 音色三行：右边是下拉，左边照旧写标题和说明
+        for i, (key, name, desc) in enumerate(CHOICE_ITEMS):
+            top = self._choice_top(i)
             painter.setFont(label_font)
             painter.setPen(QColor(ROW_LABEL_COLOR))
             painter.drawText(
                 QRectF(PAGE_PAD, top + 8, width, 24),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                name,
+                T(name),
             )
             if desc:
                 painter.setFont(desc_font)
@@ -2402,7 +2492,7 @@ class AdvancedPage(BasePage):
                 painter.drawText(
                     QRectF(PAGE_PAD, top + 32, width, 20),
                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                    desc,
+                    T(desc),
                 )
 
         # 快捷键那一行：右边是录制控件，左边照旧写标题
@@ -2412,14 +2502,14 @@ class AdvancedPage(BasePage):
         painter.drawText(
             QRectF(PAGE_PAD, hot_top - 4, width, HOTKEY_H + 8),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            "绑定快捷键",
+            T("绑定快捷键"),
         )
         painter.setFont(desc_font)
         painter.setPen(QColor(ROW_DESC_COLOR))
         painter.drawText(
             QRectF(PAGE_PAD, hot_top + 32, width, 18),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            "点右边那个框，按下想用的组合键；Esc 只取消这一次录制",
+            T("点右边那个框，按下想用的组合键；Esc 只取消这一次录制"),
         )
 
         # 分割线 + 警告 + 清单（都相对录制框往下排，别互相压）
@@ -2435,13 +2525,15 @@ class AdvancedPage(BasePage):
         painter.drawText(
             QRectF(PAGE_PAD, divider_y + 6, self._content_width(), 22),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            "谨慎调整：下面这些是程序里的常量，直接决定动画、窗口和加载的手感。不是专业人员请不要更改。",
+            T("谨慎调整：下面这些是程序里的常量，直接决定动画、窗口和加载的手感。不是专业人员请不要更改。"),
         )
         painter.setPen(QColor(126, 139, 153, 160))
         painter.drawText(
             QRectF(PAGE_PAD, divider_y + 28, self._content_width(), 18),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            f"共 {len(self._params._items)} 项 · 点数值就地改 · 滚轮翻页 · 改完下次启动生效",
+            T("共 {} 项 · 点数值就地改 · 滚轮翻页 · 改完下次启动生效").format(
+                len(self._params._items)
+            ),
         )
 
 
@@ -2477,15 +2569,18 @@ class WakePage(BasePage):
 
     # ---------------- 写入 ----------------
     def _on_toggle(self, key, value):
+        print(f"[SETTINGS] 唤出开关 {key} = {value}")
         self._cfg[key] = value
         self._on_change(key, value)
 
     def _on_hotkey(self, text):
+        print(f"[KEY] 唤醒键改为 {text}")
         self._cfg["wake key"] = text
         self._on_change("wake key", text)
 
     def _on_word(self, text, widget=None):
         """唤醒词：落盘两份（ListenKeyWords.json + 主配置），把清洗过的结果回填输入框。"""
+        print(f"[WAKE] 唤醒词改为 {text!r}")
         word = save_wake_word(text)
         if widget is not None and widget.text() != word:
             widget.setText(word)
@@ -2546,7 +2641,7 @@ class WakePage(BasePage):
         painter.drawText(
             card.adjusted(18, 14, -18, 0),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
-            "唤醒词怎么工作",
+            T("唤醒词怎么工作"),
         )
 
         painter.setFont(desc_font)
@@ -2561,7 +2656,7 @@ class WakePage(BasePage):
             painter.drawText(
                 QRectF(PAGE_PAD + 18, ROW_TOP + 42 + i * 22, width - 36, 20),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                line,
+                T(line),
             )
 
         # 六条配置
@@ -2584,7 +2679,7 @@ class WakePage(BasePage):
             painter.drawText(
                 QRectF(PAGE_PAD, row_top + (10 if desc else centered), width - right - 24, 24),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                name,
+                T(name),
             )
             if desc:
                 painter.setFont(desc_font)
@@ -2592,7 +2687,7 @@ class WakePage(BasePage):
                 painter.drawText(
                     QRectF(PAGE_PAD, row_top + 34, width - right - 24, 20),
                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                    desc,
+                    T(desc),
                 )
 
 
@@ -2603,14 +2698,21 @@ class AppearancePage(BasePage):
     不然卡片会像贴纸一样浮在动画外面。唯一真正的子控件是"选择视频"按钮。
     """
 
-    def __init__(self, parent, cfg, on_change):
+    def __init__(self, parent, cfg, on_change, window=None):
         super().__init__(parent, "外观")
         self._cfg = cfg
         self._on_change = on_change
+        self._win = window
         self._hover = -1
         self.setMouseTracking(True)
 
-        self._pick = QPushButton("选择视频", self)
+        # 界面语言：中文 / English，摆在主题上面第一行。
+        # 页面上所有的字都是现画的，所以一换语言、重画一遍就全变了。
+        self._lang = Choice(str(cfg.get("language") or "中文"), self)
+        self._lang.clicked.connect(self._open_language)
+        self._movers["language"] = (self._lang, 0, 0, CHOICE_W, 30)
+
+        self._pick = QPushButton(T("选择视频"), self)
         self._pick.setCursor(Qt.CursorShape.PointingHandCursor)
         self._pick.setFont(QFont(TEXT_FAMILY, 9))
         self._pick.setStyleSheet(
@@ -2625,20 +2727,58 @@ class AppearancePage(BasePage):
         self._relayout()
         self._refresh()
 
+    # ---------------- 界面语言 ----------------
+    def _open_language(self):
+        """界面语言：中文 / English。选完立刻整窗重画，不用重启。"""
+        if self._win is None:
+            return
+        try:
+            if self._win._popup is not None:
+                self._win._popup.close()
+        except RuntimeError:
+            pass
+        self._win._popup = None
+
+        mod = i18n_module()
+        options = list(getattr(mod, "UI_LANGUAGES", ("中文", "English")))
+        now = str(self._cfg.get("language") or "中文")
+        current = options.index(now) if now in options else 0
+        anchor = QRect(
+            self._lang.mapTo(self._win, self._lang.rect().topLeft()), self._lang.size()
+        )
+        popup = Popup(self._win, options, current, anchor)
+        self._win._popup = popup
+
+        def picked(index, opts=tuple(options)):
+            value = opts[index]
+            self._cfg["language"] = value
+            self._on_change("language", value)
+            self._lang.setText(value)
+            self._win.apply_language()
+
+        popup.picked.connect(picked)
+
     # ---------------- 写入 ----------------
     def _choose_video(self):
         start = self._cfg.get("theme video") or ""
         path, _ = QFileDialog.getOpenFileName(
-            self, "选一个视频当背景", start, "视频 (*.mp4 *.mov *.m4v *.mkv *.webm *.avi)"
+            self, T("选一个视频当背景"), start, "视频 (*.mp4 *.mov *.m4v *.mkv *.webm *.avi)"
         )
         if not path:
             return
         self._cfg["theme video"] = path
         self._cfg["theme"] = "自定义 MP4"
         self._on_change("theme video", path)
+        print(f"[THEME] 换背景视频：{path}")
+        self.update()
+
+    def apply_language(self):
+        """语言换了：按钮上的死字得重设一遍，画出来的字重画就自动跟上。"""
+        self._pick.setText(T("选择视频"))
         self.update()
 
     def _set_theme(self, name):
+        print(f"[THEME] 选中主题 {name}")
         self._cfg["theme"] = name
         self._on_change("theme", name)
         self._refresh()
@@ -2651,8 +2791,12 @@ class AppearancePage(BasePage):
         self._pick.setVisible(active)
 
     # ---------------- 命中测试 ----------------
+    def _cards_top(self):
+        """语言那行先占一格，四张主题卡片从它下面开始排。"""
+        return ROW_TOP + LANG_ROW_H
+
     def _card_rect(self, index):
-        top = ROW_TOP + index * (THEME_CARD_H + THEME_GAP)
+        top = self._cards_top() + index * (THEME_CARD_H + THEME_GAP)
         return QRectF(PAGE_PAD, top, self._content_width(), THEME_CARD_H)
 
     def _to_content(self, pos):
@@ -2694,7 +2838,14 @@ class AppearancePage(BasePage):
     # ---------------- 布局 ----------------
     def _relayout(self):
         width = self._content_width()
-        y = ROW_TOP + len(THEMES) * (THEME_CARD_H + THEME_GAP) + THEME_PATH_TOP_GAP
+        self._movers["language"] = (
+            self._lang,
+            PAGE_PAD + width - CHOICE_W,
+            ROW_TOP + 16,
+            CHOICE_W,
+            30,
+        )
+        y = self._cards_top() + len(THEMES) * (THEME_CARD_H + THEME_GAP) + THEME_PATH_TOP_GAP
         self._movers["theme video"] = (
             self._pick,
             PAGE_PAD + width - 96,
@@ -2715,6 +2866,23 @@ class AppearancePage(BasePage):
         current = self._cfg.get("theme", "默认")
         label_font = QFont(TEXT_FAMILY, ROW_LABEL_PT)
         desc_font = QFont(TEXT_FAMILY, ROW_DESC_PT)
+        width = self._content_width()
+
+        # 最上面那行：界面语言。右边是下拉，左边写标题和说明
+        painter.setFont(label_font)
+        painter.setPen(QColor(ROW_LABEL_COLOR))
+        painter.drawText(
+            QRectF(PAGE_PAD, ROW_TOP + 12, width - CHOICE_W - 24, 24),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            T("界面语言"),
+        )
+        painter.setFont(desc_font)
+        painter.setPen(QColor(ROW_DESC_COLOR))
+        painter.drawText(
+            QRectF(PAGE_PAD, ROW_TOP + 36, width - CHOICE_W - 24, 20),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            T("整个窗口的文案都换成这种语言；日志语言在高级里单独选"),
+        )
 
         for i, (name, desc) in enumerate(THEMES):
             card = self._card_rect(i)
@@ -2742,14 +2910,14 @@ class AppearancePage(BasePage):
             painter.drawText(
                 QRectF(preview.right() + 16, card.y() + 20, card.width() - 150, 22),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                name,
+                T(name),
             )
             painter.setFont(desc_font)
             painter.setPen(QColor(148, 162, 175) if picked else QColor(ROW_DESC_COLOR))
             painter.drawText(
                 QRectF(preview.right() + 16, card.y() + 44, card.width() - 150, 20),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                desc,
+                T(desc),
             )
 
             # 已选中的那个，右边描一个小对勾
@@ -2763,17 +2931,17 @@ class AppearancePage(BasePage):
 
         # 视频路径那行：没选主题时整行淡下去，但还留着，用户知道有这么个东西
         active = current == "自定义 MP4"
-        path = self._cfg.get("theme video") or "还没选视频"
+        path = self._cfg.get("theme video") or T("还没选视频")
         painter.setFont(QFont(TEXT_FAMILY, ROW_LABEL_PT))
         color = QColor(ROW_LABEL_COLOR) if active else QColor(ROW_LABEL_COLOR)
         if not active:
             color.setAlpha(110)
         painter.setPen(color)
-        y = ROW_TOP + len(THEMES) * (THEME_CARD_H + THEME_GAP) + THEME_PATH_TOP_GAP
+        y = self._cards_top() + len(THEMES) * (THEME_CARD_H + THEME_GAP) + THEME_PATH_TOP_GAP
         painter.drawText(
             QRectF(PAGE_PAD, y, self._content_width() - 116, THEME_PATH_H),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            "视频文件",
+            T("视频文件"),
         )
 
         painter.setFont(desc_font)
@@ -2876,7 +3044,7 @@ class LogStream(QWidget):
     TOTAL_MS = 1600
     SLIDE = 26  # 从左边滑进来的距离
     STAMP_W = 92
-    KIND_W = 78  # 类型那一格：[VOICE] 之类，对齐才好扫
+    KIND_W = 100  # 类型那一格：SETTINGS 这种最长的也得整整齐齐放进去
     # 类型配色：同一块功能同一个色，出错一律暖橙
     KIND_COLOR = {
         "ERR": (240, 179, 107),
@@ -2906,12 +3074,13 @@ class LogStream(QWidget):
 
     # ---------------- 内容 ----------------
     def set_lines(self, raw_lines):
+        print(f"[LOG] 摆出 {len(raw_lines)} 行日志")
         parsed = []
         for raw in raw_lines:
             text = str(raw).rstrip()
             if not text:
                 continue
-            # 新格式：[21:22:41.231] [VOICE]/正在解压 12%
+            # 新格式：[21:22:41:231] [VOICE/正在解压 12%]
             head = NEW_LINE.match(text)
             if head:
                 parsed.append((head.group(1), head.group(3), head.group(2)))
@@ -3061,7 +3230,7 @@ class UpdatePage(BasePage):
         self._busy = False
         self._source = ""  # 下面摆的是哪几个日志文件
 
-        self._btn = QPushButton("查看日志", self)
+        self._btn = QPushButton(T("查看日志"), self)
         self._btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn.setFont(QFont(TEXT_FAMILY, 9))
         self._btn.setStyleSheet(
@@ -3086,6 +3255,11 @@ class UpdatePage(BasePage):
             return
         self._on = on
         self._btn.setVisible(on)
+
+    def apply_language(self):
+        """按钮上的死字重设一遍，其余靠重画。"""
+        self._btn.setText(T("查看日志"))
+        self.update()
 
     def fade_in(self):
         self._sync_gate()  # 可能刚从高级页把开关拨了
@@ -3123,6 +3297,7 @@ class UpdatePage(BasePage):
         return lines, " · ".join(names)
 
     def _peek_logs(self):
+        print("[LOG] 点开查看日志")
         if self._busy:
             return
         self._busy = True
@@ -3130,6 +3305,7 @@ class UpdatePage(BasePage):
         QTimer.singleShot(PAGE_OUT_MS, self._fill)
 
     def _fill(self):
+        print("[LOG] 日志读取完成")
         lines, source = self._read_logs()
         self._source = source
         self._stream.set_lines(lines)
@@ -3169,16 +3345,16 @@ class UpdatePage(BasePage):
         painter.drawText(
             QRectF(PAGE_PAD, ROW_TOP, width, 22),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            "运行日志",
+            T("运行日志"),
         )
         painter.setFont(desc_font)
         painter.setPen(QColor(ROW_DESC_COLOR))
         painter.drawText(
             QRectF(PAGE_PAD, ROW_TOP + 24, width, 20),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            "把每次运行的输出摆在这"
+            T("把每次运行的输出摆在这")
             if self._on
-            else "调试日志还关着：去「高级操作」把它打开，这里才会摆出日志",
+            else T("调试日志还关着：去「高级操作」把它打开，这里才会摆出日志"),
         )
 
         foot = QRectF(PAGE_PAD, self.height() - 34, self._content_width(), 20)
@@ -3189,14 +3365,16 @@ class UpdatePage(BasePage):
         if not self._on:
             tail = ""
         elif self._source:
-            tail = f"{self._source} · 共 {total} 行"
+            tail = T("{} · 共 {} 行").format(self._source, total)
             if total > cap:
                 if self._stream._offset:
-                    tail += f" · 往上看 {self._stream._offset} 行，滚轮往下回到最新"
+                    tail += T(" · 往上看 {} 行，滚轮往下回到最新").format(
+                        self._stream._offset
+                    )
                 else:
-                    tail += f" · 摆得下 {cap} 行，滚轮往上看更早的"
+                    tail += T(" · 摆得下 {} 行，滚轮往上看更早的").format(cap)
         else:
-            tail = "点右上角「查看日志」把它摆出来"
+            tail = T("点右上角「查看日志」把它摆出来")
         painter.drawText(
             foot,
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
@@ -3208,6 +3386,7 @@ class UpdatePage(BasePage):
 
 class SettingsWindow(QWidget):
     def __init__(self):
+        print("[SETTINGS] 开始搭设置窗")
         super().__init__()
         self._dot = 0.0  # 点的大小 0~1
         self._expand = 0.0  # 扩张进度 0~1
@@ -3245,7 +3424,7 @@ class SettingsWindow(QWidget):
             ),
             4: AdvancedPage(self, self._cfg, self._apply_setting, window=self),
             5: WakePage(self, self._cfg, self._apply_setting),
-            6: AppearancePage(self, self._cfg, self._apply_setting),
+            6: AppearancePage(self, self._cfg, self._apply_setting, window=self),
             8: UpdatePage(self, self._cfg, self._apply_setting),
         }
         for page in self._pages.values():
@@ -3261,11 +3440,30 @@ class SettingsWindow(QWidget):
     def _apply_setting(self, key, value):
         """开关一动就落盘；开机自启顺手同步注册表。"""
         save_config(self._cfg)
+        print(f"[SETTINGS] 修改设置 {key} = {value!r}")
         if key == "auto start":
             set_auto_start(value)
 
+    def apply_language(self):
+        """语言一换：所有页面重画一遍，控件上的死字也重设一遍。
+
+        页面上的文字都是 paintEvent 里现画的，update() 一下就是新语言；
+        真正的控件（按钮、下拉、输入框）得单独再叫一次。
+        """
+        self._nav.update()
+        for page in self._pages.values():
+            page.update()
+            refresh = getattr(page, "apply_language", None)
+            if callable(refresh):
+                refresh()
+        self._buttons.update()
+        mod = i18n_module()
+        lang = mod.language() if mod is not None else "中文"
+        print(f"[UI] 语言切换为 {lang}，整窗重画")
+
     def _switch_page(self, index):
         """切页：旧页往右让开，新页隔一小会儿从下方飘上来，接得上看不断。"""
+        print(f"[UI] 切换页面 {index}")
         self._page_index = index
         try:
             if self._popup is not None:  # 下拉还开着就切页，先收掉，不然它悬在旧页上
@@ -3329,6 +3527,7 @@ class SettingsWindow(QWidget):
         )
 
     def play_intro(self):
+        print("[ANIM] 设置窗开场")
         self.show()
         self.raise_()
         self.activateWindow()
@@ -3339,6 +3538,7 @@ class SettingsWindow(QWidget):
         QTimer.singleShot(APPEAR_MS + HOLD_MS, self._retract)
 
     def _retract(self):
+        print("[ANIM] 圆点收回")
         if not self.isVisible():
             return
         self._animate(
@@ -3347,6 +3547,7 @@ class SettingsWindow(QWidget):
 
     def _expand_to_full(self):
         """点收没了，窗口从这个位置长满整块屏幕。"""
+        print("[ANIM] 扩张成全屏")
         start = self.geometry()
         end = QRect(self._screen_rect)
 
@@ -3379,6 +3580,7 @@ class SettingsWindow(QWidget):
 
     def _show_nav(self):
         """铺满之后，条目再逐条滑进来；内容页和按钮稍晚一点淡出来。"""
+        print("[ANIM] 条目滑进画面")
         self._nav.setGeometry(self.rect())
         self._nav.show()
         self._nav.raise_()
@@ -3394,6 +3596,7 @@ class SettingsWindow(QWidget):
 
     def _fade_close(self):
         """关闭：整窗淡到透明再退，别硬切。"""
+        print("[UI] 关闭设置窗")
         self._fade_then(self.close, CLOSE_FADE_MS)
 
     def closeEvent(self, event):
@@ -3402,6 +3605,7 @@ class SettingsWindow(QWidget):
         不加这一步，探测/下载线程会跟着页面一起被 Qt 销毁，
         控制台就冒出那句 "QThread: Destroyed while thread is still running"。
         """
+        print("[UI] 设置窗收尾退出")
         for page in self._pages.values():
             stop = getattr(page, "shutdown", None)
             if stop is None:
@@ -3414,6 +3618,7 @@ class SettingsWindow(QWidget):
 
     def _fade_minimize(self):
         """最小化：一样先淡掉，躺下之后再把自己复位成不透明，唤回来才看得见。"""
+        print("[UI] 最小化设置窗")
         def after():
             self.showMinimized()
             self.setWindowOpacity(1.0)

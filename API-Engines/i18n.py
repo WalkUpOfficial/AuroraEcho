@@ -1,0 +1,164 @@
+"""界面语言与日志语言：一套机制，两处用法。
+
+翻译包放在 assets/languages/，一种语言一个 JSON：
+
+    {
+      "name": "English",
+      "ui":  { "中文原文": "English text" },
+      "log": { "中文片段": "english fragment" }
+    }
+
+不搞 key 表——直接拿「中文原文」当 key 去查，查不到就原样返回中文。
+好处是代码里读到的永远是人话，漏翻的地方顶多还显示中文，不会冒出
+en.some.key 这种鬼东西，也不会因为少一行就整块空白。
+
+日志那半句用片段替换：日志里常带数字、路径，整句对不上，
+就把表里的片段按长度从长到短整段换掉，剩下的专有名词保持原样。
+
+配置里两个键（都在 config/startup/AuroraEcho.json）：
+    "language"      界面语言：中文 / English，默认中文
+    "log language"  日志语言：中文 / English，默认英文
+"""
+
+import json
+import threading
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]  # API-Engines -> 仓库根
+LANG_DIR = ROOT / "assets" / "languages"
+CONFIG_PATH = ROOT / "config" / "startup" / "AuroraEcho.json"
+
+UI_LANGUAGES = ("中文", "English")
+DEFAULT_LANGUAGE = "中文"
+DEFAULT_LOG_LANGUAGE = "English"
+
+_FILES = {"中文": "zh.json", "English": "en.json"}
+
+_lock = threading.Lock()
+_packs = {}  # 语言 -> (mtime, {"ui": {}, "log": {}, "log_keys": [()]})
+_cfg_cache = {"mtime": None, "cfg": {}}
+_missing = set()  # 已经喊过"这句没翻"的中文原文，同一个只喊一次，别刷屏
+
+print(f"[I18N] 语言包目录 {LANG_DIR}")
+
+
+# ---------------- 配置 ----------------
+def _config():
+    """配置只在文件真的变过时重读；读不到就当空表，一切走默认值。"""
+    try:
+        mtime = CONFIG_PATH.stat().st_mtime
+    except OSError:
+        return {}
+    if _cfg_cache["mtime"] == mtime:
+        return _cfg_cache["cfg"]
+    try:
+        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict):
+            cfg = {}
+    except Exception:
+        cfg = {}
+    _cfg_cache["mtime"] = mtime
+    _cfg_cache["cfg"] = cfg
+    return cfg
+
+
+def _pick(key, choices, default):
+    value = str(_config().get(key) or default)
+    return value if value in choices else default
+
+
+def language():
+    """界面语言。设置窗里一点，配置一落盘这里就换。"""
+    return _pick("language", UI_LANGUAGES, DEFAULT_LANGUAGE)
+
+
+def log_language():
+    """日志语言。默认英文：排查时句子短、扫得快。"""
+    return _pick("log language", UI_LANGUAGES, DEFAULT_LOG_LANGUAGE)
+
+
+def is_english():
+    return language() == "English"
+
+
+# ---------------- 语言包 ----------------
+def _load(lang):
+    """读一个语言包，按 mtime 缓存；文件没有就返回空包（等于全中文）。"""
+    name = _FILES.get(lang)
+    if name is None:
+        return {"ui": {}, "log": {}, "log_keys": []}
+    path = LANG_DIR / name
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return {"ui": {}, "log": {}, "log_keys": []}
+
+    with _lock:
+        cached = _packs.get(lang)
+        if cached is not None and cached[0] == mtime:
+            return cached[1]
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            raw = {}
+        ui = raw.get("ui") if isinstance(raw, dict) else None
+        log = raw.get("log") if isinstance(raw, dict) else None
+        pack = {
+            "ui": dict(ui) if isinstance(ui, dict) else {},
+            "log": dict(log) if isinstance(log, dict) else {},
+        }
+        # 片段按下标长度从长到短，长的先换，短词才不会把长句拆坏
+        pack["log_keys"] = sorted(pack["log"].items(), key=lambda kv: -len(kv[0]))
+        _packs[lang] = (mtime, pack)
+        return pack
+
+
+def pack(lang=None):
+    """拿一个语言包，给需要成批查表的调用方用（比如设置窗自查缺翻）。"""
+    return _load(lang or language())
+
+
+# ---------------- 查表 ----------------
+def ui(text):
+    """界面文案：中文原样返回，英文走字表。"""
+    if not text:
+        return text
+    lang = language()
+    if lang == "中文":
+        return text
+    table = _load(lang)["ui"]
+    hit = table.get(str(text))
+    if hit is None:
+        # 漏翻的地方顶多还显示中文，但要留一条账，方便回头补
+        key = str(text)
+        if key not in _missing:
+            _missing.add(key)
+            print(f"[WARN] 缺翻译：{key[:40]}")
+        return text
+    return hit
+
+
+def log_text(text):
+    """日志里的任务那半句：先整句查，再按片段替换。
+
+    中文模式直接返回；英文模式最差也就是原样留着中文，
+    总比丢一句话、只剩个类型名强。
+    """
+    if not text:
+        return text
+    lang = log_language()
+    if lang == "中文":
+        return text
+    table = _load(lang)
+    body = str(text)
+    hit = table["log"].get(body)
+    if hit is not None:
+        return hit
+    for key, value in table["log_keys"]:
+        if key and key in body:
+            body = body.replace(key, value)
+    return body
+
+
+# 老名字留着：早先的代码里写的是 tr(...)，别为改个名去翻整个仓库
+tr = ui

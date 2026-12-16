@@ -41,6 +41,7 @@ REQUIRED = ["action"]
 
 def _sys32():
     """延迟导入：这货一进来就是八秒，只有真要动手时才付这个代价。"""
+    print("[SURFACE] 装载 System32 库（约 8 秒）")
     import System32
 
     return System32
@@ -49,10 +50,12 @@ def _sys32():
 def run(action, keys="", text="", x=None, y=None, button="left", times=1, value=None):
     action = (action or "").strip().lower()
     times = max(1, min(int(times or 1), 10))
+    print(f"[SURFACE] 动作 {action}，按键 {keys!r}，次数 {times}")
 
     try:
         S = _sys32()
     except Exception as exc:
+        print(f"[ERR] System32 库用不了：{exc}")
         return f"（System32 库用不了：{exc}）"
 
     try:
@@ -121,6 +124,7 @@ def run(action, keys="", text="", x=None, y=None, button="left", times=1, value=
 
         return f"（不认识的动作：{action}）"
     except Exception as exc:
+        print(f"[ERR] 表面化操控 {action} 失败：{exc}")
         return f"（{action} 执行失败：{exc}）"
 
 

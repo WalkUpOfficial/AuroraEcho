@@ -26,6 +26,7 @@ from PyQt6.QtCore import (
     QElapsedTimer,
     QObject,
     QPointF,
+    QRect,
     QRectF,
     Qt,
     QThread,
@@ -63,6 +64,8 @@ CORNER = 20
 LOADING_OPACITY = 0.5  # 加载阶段半透明，能透出桌面，一眼看出"还在准备"
 REST_OPACITY = 1.0  # 加载完成 / 从托盘唤回后的正常不透明度
 FADE_IN_MS = 420  # 窗口第一次出现在屏幕上：0 → 1 淡上来
+# 出场时从 96% 长到 100%，像 Windows 开窗那一下；只在这一段里缩放，之后不再动
+ENTRANCE_SCALE = 0.96
 START_HOLD_MS = 1000  # 淡满之后先停一秒，让人看清这是什么，再压到 0.5
 FADE_MS = 600  # 开场收尾：1.0 → 0.5，唤回时 0 → 1.0 也用这个时长
 FADE_OUT_MS = 320  # 藏进托盘前淡出：→ 0
@@ -87,6 +90,7 @@ ORPHANS = []
 
 def load_module(path, name):
     """按路径加载一个模块：voice 下面那些文件带减号、又不是包，只能这么引。"""
+    print(f"[MODULE] 装载模块 {name}")
     spec = importlib.util.spec_from_file_location(name, str(path))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -99,6 +103,7 @@ def play_sound(filename, volume="65%"):
     mp3 交给 System32 那套（pygame 播，自己起线程，音量还能压一点）；
     wav 还是走 winsound。文件不在就当没这回事，音效永远不该让程序停住。
     """
+    print(f"[SOUND] 播放音效 {filename}")
     path = SOUND_DIR / filename
     if not path.exists():
         return
@@ -132,6 +137,9 @@ DEFAULT_CONFIG = {
     "wake chime": True,
     "wake popup": True,
     "ai provider": "Ollama（离线）",
+    # 语言：界面一套、日志一套（日志默认英文，排查时句子短、扫得快）
+    "language": "中文",
+    "log language": "English",
 }
 
 
@@ -141,6 +149,7 @@ def load_config():
     文件缺失、JSON 半截、类型不对，一律退回默认值——
     一个配置文件不该有能力把整个软件拖死。
     """
+    print("[CONFIG] 读取配置")
     cfg = dict(DEFAULT_CONFIG)
     try:
         raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -286,6 +295,7 @@ class SteamRing(QWidget):
 
     def complete(self):
         """加载结束：停止自转，圆弧补成整圈。"""
+        print("[UI] 进度环走完")
         self._done = True
 
     def spin(self):
@@ -401,6 +411,7 @@ def parse_hotkey(text):
 
     设置里存的是人看的字符串，系统要的是两个整数，这一层只管翻译。
     """
+    print(f"[KEY] 解析快捷键 {text!r}")
     if not text:
         return None, None
     parts = [p.strip() for p in str(text).split("+") if p.strip()]
@@ -442,6 +453,7 @@ class HotkeyListener(QThread):
         self._stopping = False  # 停不停，只看这个旗子；WM_QUIT 只是来把它踢醒
 
     def run(self):
+        print(f"[KEY] 开始监听 {self._spec}")
         if sys.platform != "win32" or self._stopping:
             return
         import ctypes
@@ -486,6 +498,7 @@ class HotkeyListener(QThread):
 
     def stop(self):
         """先立旗子，再发 WM_QUIT 把 GetMessage 踢醒——跨线程不能直接 Unregister。"""
+        print(f"[KEY] 停止监听 {self._spec}")
         self._stopping = True
         if not self._tid or sys.platform != "win32":
             return
@@ -560,6 +573,7 @@ class OrbView(QWidget):
         self._level = max(0.0, min(1.0, float(value or 0)))
 
     def load_theme(self, name, video=""):
+        print(f"[THEME] 加载主题 {name}")
         self._theme = name or "默认"
         if self._theme == "自定义 MP4":
             self._load_video(video)
@@ -571,6 +585,7 @@ class OrbView(QWidget):
 
     def _load_video(self, path):
         """视频只当背景，不吃声音；文件没了就退回一张提示卡，不空着。"""
+        print(f"[THEME] 加载背景视频 {path}")
         self._frame = None
         if not path:
             self._video_note = "还没选视频：设置 → 外观 → 选择视频"
@@ -837,6 +852,7 @@ class CloseButton(QWidget):
 
 def make_tray_pixmap():
     """没有图标文件，托盘图标直接画：极光弧 + 透明底。"""
+    print("[TRAY] 画托盘图标")
     size = 64
     pix = QPixmap(size, size)
     pix.fill(Qt.GlobalColor.transparent)
@@ -884,6 +900,7 @@ class AskField(QLineEdit):
         )
 
     def keyPressEvent(self, event):
+        print("[INPUT] 输入框按键")
         if event.key() == Qt.Key.Key_Escape:
             if self.text():
                 self.clear()  # 先清这一句，别把整句连同窗口一起丢掉
@@ -904,6 +921,7 @@ class AskThread(QThread):
         self._text = text
 
     def run(self):
+        print("[AI] 提问线程开始")
         try:
             self.done.emit(self._asker.ask(self._text))
         except Exception as exc:
@@ -923,6 +941,7 @@ class SpeechThread(QThread):
         self._voice = voice
 
     def run(self):
+        print("[TTS] 朗读线程开始")
         try:
             self.ready.emit(self._tts.synth_edge(self._text, self._voice))
         except Exception as exc:
@@ -961,6 +980,7 @@ class LoadingThread(QThread):
         窗口本来就显示"正在加载"，这段时间正好拿来解压，用户看着就是
         加载慢一点，不会卡在唤醒那一刻。
         """
+        print("[VOICE] 检查语音模型")
         try:
             listen = load_module(VOICE_DIR / "listen.py", "ae_voice_listen")
         except Exception as exc:
@@ -999,6 +1019,7 @@ class LoadingThread(QThread):
         return True
 
     def _start_tray(self):
+        print("[TRAY] 启动托盘")
         try:
             import System32
         except Exception as exc:
@@ -1025,6 +1046,7 @@ class LoadingThread(QThread):
         return True
 
     def _warm_model(self):
+        print("[MODEL] 预热模型")
         if not str(self._window._cfg.get("ai provider") or "").startswith("Ollama"):
             print("[预热] 当前不是本地 Ollama，跳过")
             return True
@@ -1064,6 +1086,7 @@ class AuroraEchoWindow(QWidget):
     answer_ready = pyqtSignal(str)
 
     def __init__(self, config=None):
+        print("[UI] 开始搭主窗口")
         super().__init__()
         self._cfg = config or load_config()
         if not self._cfg.get("animation", True):
@@ -1126,6 +1149,7 @@ class AuroraEchoWindow(QWidget):
 
     # ---------------- 界面 ----------------
     def _build(self):
+        print("[UI] 摆放主窗口控件")
         root = QVBoxLayout(self)
         root.setContentsMargins(40, 22, 40, 36)
         root.setSpacing(0)
@@ -1198,6 +1222,7 @@ class AuroraEchoWindow(QWidget):
         用自研的高帧率驱动，不走 Qt 那套 ~60Hz 的动画定时器，
         淡入淡出才是一条平滑的坡，而不是看得见的几个台阶。
         """
+        print(f"[ANIM] 透明度 {start} → {end}，{duration}ms")
         total = end - start
         prev = getattr(self, "_opacity_anim", None)
         if prev is not None:
@@ -1216,6 +1241,7 @@ class AuroraEchoWindow(QWidget):
         直接从 0.5 蹦出来像"没加载好"；先实一下再退下去，
         才像"东西在这儿，只是先退到后面"。
         """
+        print("[ANIM] 开场：从全透明起步")
         if not self._cfg["start animation"]:
             self.setWindowOpacity(LOADING_OPACITY)  # 关掉动效就直接以半透明出现
             return
@@ -1223,19 +1249,51 @@ class AuroraEchoWindow(QWidget):
         self.setWindowOpacity(0.0)  # 从全透明起步，等 show() 之后淡上来
         self._opacity_armed = False  # 计时等真正 show() 那一刻再起，不是构造时
 
+    def _animate_entrance(self):
+        """开场那一下：淡入 + 从 96% 长到 100%，仿 Windows 开窗。
+
+        缩放和透明度共用同一条时间轴，所以看着是一起"撑开"，不会先亮后大。
+        只在这 0.42 秒里改几何：摘要是窗口尺寸，之后再也不碰，
+        免得内容一直重排版、圆角和字重都在抖。
+        """
+        print(f"[ANIM] 开场：淡入 + 从 {ENTRANCE_SCALE:.0%} 缩小进场")
+        base = QRect(self.geometry())
+        prev = getattr(self, "_entrance_anim", None)
+        if prev is not None:
+            prev.stop()
+        self._entrance_anim = Motion(
+            self,
+            lambda v: self._entrance_frame(base, v),
+            FADE_IN_MS,
+            QEasingCurve.Type.OutQuint,
+            self._hold_then_settle,
+        ).start()
+
+    def _entrance_frame(self, base, v):
+        """一帧：围绕中心放大到 100%，同时把透明度推上去。"""
+        grow = ENTRANCE_SCALE + (1.0 - ENTRANCE_SCALE) * v
+        w = max(1, int(round(base.width() * grow)))
+        h = max(1, int(round(base.height() * grow)))
+        box = QRect(0, 0, w, h)
+        box.moveCenter(base.center())
+        self.setGeometry(box)
+        self.setWindowOpacity(min(1.0, v))
+
     def showEvent(self, event):
-        """窗口第一次真的出现在屏幕上：从这里开始淡入，再数那一秒。
+        """窗口第一次真的出现在屏幕上：从这里开始淡入 + 放大，再数那一秒。
 
         不能在 __init__ 里就排定时器——构造窗口要好几秒（托盘图标、System32 那堆导入），
         等 app.exec() 跑起来时那一秒早就过去了，窗口一露脸就开始淡，等于没停。
         """
+        print("[UI] 窗口第一次显示，开始淡入")
         super().showEvent(event)
         if self._cfg.get("start animation") and not self._opacity_armed:
             self._opacity_armed = True
-            self._animate_opacity(0.0, 1.0, FADE_IN_MS, self._hold_then_settle)
+            self._animate_entrance()
 
     def _hold_then_settle(self):
         """淡满之后停一秒，再把不透明度压到 LOADING_OPACITY。"""
+        print("[ANIM] 淡满后停一秒，再压到半透明")
         def settle():
             if not self.isVisible() or self._quitting:
                 return  # 这一秒里已经被收进托盘、或者已经在退出了，别再往回改透明度
@@ -1256,6 +1314,7 @@ class AuroraEchoWindow(QWidget):
         加载没结束之前一律不给它高度：那个窗只该有"正在加载"和进度环，
         摆一个能打字的框在那儿，像是模型已经就绪了。
         """
+        print("[INPUT] 打字框出场")
         if not self._loading_done:
             self._input.setFixedHeight(0)
             self._input.hide()
@@ -1301,6 +1360,7 @@ class AuroraEchoWindow(QWidget):
         每 2 秒看一眼 mtime：改了就把外观、快捷键这些重新拾一遍。
         不这么做的话，"换完快捷键按新的没反应"会一直是个坑。
         """
+        print("[CONFIG] 盯住配置文件")
         self._cfg_stamp = self._config_stamp()
         self._cfg_timer = QTimer(self)
         self._cfg_timer.setInterval(2000)
@@ -1335,6 +1395,7 @@ class AuroraEchoWindow(QWidget):
 
         配置改过了就整体重建一次——注册表是系统级的，改完不重注册等于没改。
         """
+        print("[KEY] 注册快捷键")
         specs = {self._cfg.get("wake key") or "", self._cfg.get("hotkey") or ""}
         specs.discard("")
         if specs == set(self._hotkeys):
@@ -1348,6 +1409,7 @@ class AuroraEchoWindow(QWidget):
             self._hotkeys[spec] = listener
 
     def _stop_hotkeys(self):
+        print("[KEY] 停掉快捷键")
         for listener in self._hotkeys.values():
             listener.stop()
         for listener in self._hotkeys.values():
@@ -1362,6 +1424,7 @@ class AuroraEchoWindow(QWidget):
 
     def _on_hotkey(self):
         """按下快捷键：当作"叫了一声"——响一下、把窗口叫出来、下一句直接当问题。"""
+        print("[KEY] 快捷键按下，把窗口叫出来")
         self._cancel_auto_hide()
         self._set_status("我在听…", COLOR_READY)
         self._ring.spin()
@@ -1374,6 +1437,7 @@ class AuroraEchoWindow(QWidget):
 
     def _on_hotkey_failed(self, spec):
         """注册不上就别装作没事：把原因摆到窗口上，不然只会觉得"按了没反应"。"""
+        print(f"[KEY] 注册失败 {spec}")
         self._label.setText(f"{spec} 注册不上 · 可能被别的程序占了")
         self._show_from_tray()
 
@@ -1384,6 +1448,7 @@ class AuroraEchoWindow(QWidget):
         说"打开设置"想要的是那个窗口，不是一段怎么打开设置的说明——
         这类话必须当场执行，否则看着就像没反应。
         """
+        print(f"[LOCAL] 本地指令 {text[:40]!r}")
         plain = text.replace(" ", "")
         if any(key in plain for key in ("打开设置", "设置界面", "设置窗口")):
             self._open_settings()
@@ -1439,6 +1504,7 @@ class AuroraEchoWindow(QWidget):
 
     def _surface_on(self):
         """开关在高级页（surface control），另外工具总开关也得开着。"""
+        print("[PERM] 看表面化操控开没开")
         return bool(self._cfg.get("tools enabled", True)) and bool(
             self._cfg.get("surface control", False)
         )
@@ -1449,6 +1515,7 @@ class AuroraEchoWindow(QWidget):
         全部落到 System32 那套库上，和 tools/surface.py 是同一份能力，
         只是语音这条路径不经过模型，听得懂就当场做。
         """
+        print(f"[TOOL] 表面化操控 {text[:40]!r}")
         if not self._surface_on():
             return False
         plain = text.replace(" ", "")
@@ -1497,6 +1564,7 @@ class AuroraEchoWindow(QWidget):
 
     def _act(self, args, message):
         """执行一个表面动作：后台线程跑，别让按键的 sleep 卡住界面。"""
+        print("[TOOL] 准备执行一个动作")
         tool = self._tool("surface")
         if tool is None:
             self._reply("表面化操控没加载起来 · 看 API-Engines/tools/surface.py")
@@ -1510,6 +1578,7 @@ class AuroraEchoWindow(QWidget):
 
     def _tool(self, name):
         """按名字拿 tools 里的工具，第一次用时才去加载。"""
+        print(f"[TOOL] 装载工具 {name}")
         try:
             if self._registry is None:
                 self._registry = load_module(
@@ -1524,6 +1593,7 @@ class AuroraEchoWindow(QWidget):
 
     def _reply(self, text):
         """本地命令的即时回执：贴到回答卡上，和 AI 的回答共用同一个位置。"""
+        print("[UI] 回一句给界面")
         self._set_status(self._cfg["loaded label"], COLOR_READY)
         self._ring.complete()
         self._answer.setText(text)
@@ -1536,6 +1606,7 @@ class AuroraEchoWindow(QWidget):
 
         耳朵自己的线程负责任何事，回调只 emit 信号——跨线程直接碰控件会崩。
         """
+        print("[VOICE] 开始语音监听")
         try:
             self._asker = load_module(VOICE_DIR / "ask.py", "ae_voice_ask")
             listen = load_module(VOICE_DIR / "listen.py", "ae_voice_listen")
@@ -1563,6 +1634,7 @@ class AuroraEchoWindow(QWidget):
 
     def _on_unclear(self):
         """在等指令却一个字没解出来：响一声 unclear，提醒再说一遍。"""
+        print("[VOICE] 没听清")
         play_sound("unclear.mp3")
         self._cancel_auto_hide()
         self._set_status("没听清 · 再说一遍", COLOR_WARN)
@@ -1571,6 +1643,7 @@ class AuroraEchoWindow(QWidget):
 
     def _on_woke(self):
         """听见「你好极光」：响一声，把窗口叫出来，然后等那一句。"""
+        print("[WAKE] 听到唤醒词")
         if self._cfg.get("wake sound") and self._cfg.get("wake chime"):
             play_sound("wake.mp3")
         self._cancel_auto_hide()
@@ -1582,10 +1655,12 @@ class AuroraEchoWindow(QWidget):
 
     def _on_heard(self, text):
         """一句话转成文字了：先看是不是本地命令，剩下的才丢给引擎。"""
+        print(f"[VOICE] 听到一句 {text[:40]!r}")
         self._ask(text)
 
     def _send_typed(self):
         """打字框里按了 Enter：和说出来的话走同一条路。"""
+        print(f"[INPUT] 打字发送 {self._input.text()[:40]!r}")
         text = self._input.text().strip()
         if not text:
             return
@@ -1594,6 +1669,7 @@ class AuroraEchoWindow(QWidget):
 
     def _ask(self, text):
         """语音和打字共用的入口：显示听到了什么，再决定当场做还是问 AI。"""
+        print(f"[AI] 收到问题 {text[:40]!r}")
         text = (text or "").strip()
         if not text:
             return
@@ -1620,6 +1696,7 @@ class AuroraEchoWindow(QWidget):
         这一步不能等回答——等的那几十秒里窗口要是还写着"加载完成"，
         看着就像按下去没反应。
         """
+        print("[UI] 显示正在思考")
         self._set_status("正在思考…", COLOR_DIM)
         self._answer.hide()
         self._ring.spin()
@@ -1627,6 +1704,7 @@ class AuroraEchoWindow(QWidget):
 
     def _set_status(self, text, color=COLOR_DIM):
         """状态行统一改法：字和色一起换，免得哪次忘了把绿改回来。"""
+        print(f"[UI] 状态字 {text}")
         self._label.setText(text)
         self._label.setStyleSheet("color:" + color + f";font-size:{STATUS_PT}pt;")
 
@@ -1635,6 +1713,7 @@ class AuroraEchoWindow(QWidget):
 
         结束不响音效——话已经说完了，别再吵一下。
         """
+        print(f"[UI] 显示回答 {len(text)} 字")
         body = (text or "").strip() or "（没有回答）"
         if self._quitting:
             return  # 已经在退了，迟到的回答别再往界面上贴
@@ -1649,6 +1728,7 @@ class AuroraEchoWindow(QWidget):
     # ---------------- 朗读 ----------------
     def _tts_module(self):
         """朗读模块第一次用到时才装：没配朗读的人连 import 都省了。"""
+        print("[TTS] 装载朗读模块")
         if self._tts is None:
             try:
                 self._tts = load_module(VOICE_DIR / "tts.py", "ae_tts")
@@ -1658,6 +1738,7 @@ class AuroraEchoWindow(QWidget):
 
     def _stop_speech(self):
         """打断上一句：系统嗓子就掐进程，Edge 就停播放并删掉临时 mp3。"""
+        print("[TTS] 停止朗读")
         if self._speech_proc is not None:
             try:
                 self._speech_proc.terminate()
@@ -1672,6 +1753,7 @@ class AuroraEchoWindow(QWidget):
 
     def _speak(self, text):
         """答完念一遍。引擎和音色在高级操作里选，这里每句现读配置。"""
+        print(f"[TTS] 准备朗读 {len(text)} 字")
         if not self._cfg.get("auto speak", False):
             return  # 自动朗读没开，就安静着
         mod = self._tts_module()
@@ -1696,6 +1778,7 @@ class AuroraEchoWindow(QWidget):
 
     def _play_speech(self, path):
         """Edge 合成好了：交给播放器，播完在状态回调里删文件。"""
+        print(f"[TTS] 播放音频 {path}")
         if not path:
             return
         self._speech_file = path
@@ -1721,6 +1804,7 @@ class AuroraEchoWindow(QWidget):
 
     def _release_speech_file(self):
         """播完把临时 mp3 删掉：播放器还捏着句柄，先松手再删。"""
+        print("[TTS] 释放音频文件")
         try:
             self._voice_player.setSource(QUrl())
         except Exception:
@@ -1738,6 +1822,7 @@ class AuroraEchoWindow(QWidget):
 
     # ---------------- 答完自动收窗口 ----------------
     def _cancel_auto_hide(self):
+        print("[UI] 取消自动收起")
         if self._hide_timer.isActive():
             self._hide_timer.stop()
 
@@ -1747,6 +1832,7 @@ class AuroraEchoWindow(QWidget):
         短答案两秒多就够，长答案按每字 45ms 往上加，最多 12 秒。
         鼠标停在窗口上、或者打字框里有字的时候不排——那是在看，不是在等它消失。
         """
+        print("[UI] 自动收起计时开始")
         self._cancel_auto_hide()
         if not self._cfg.get("auto hide after answer", True):
             return
@@ -1761,6 +1847,7 @@ class AuroraEchoWindow(QWidget):
 
     def _auto_hide(self):
         """到点了：真要收的话先淡出去。中途被鼠标/打字打断就再等等。"""
+        print("[UI] 自动收起窗口")
         if self._input.text().strip() or self.underMouse():
             self._arm_auto_hide(self._answer.text())
             return
@@ -1770,11 +1857,13 @@ class AuroraEchoWindow(QWidget):
 
     def enterEvent(self, event):
         """鼠标一进来就是"我在看"，别在这时候把窗口收掉。"""
+        print("[UI] 鼠标进入窗口")
         self._cancel_auto_hide()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         """鼠标走了：回答还在屏幕上就重新开始数。"""
+        print("[UI] 鼠标离开窗口")
         if self._answer.isVisible():
             self._arm_auto_hide(self._answer.text())
         super().leaveEvent(event)
@@ -1782,6 +1871,7 @@ class AuroraEchoWindow(QWidget):
     # ---------------- 对外接缝 ----------------
     def finish_loading(self, ok=True, tray_ok=True):
         """加载结束：圆环补成整圈停住，成功转绿、失败转琥珀色。"""
+        print("[LOAD] 加载完成，界面收尾")
         if self._loading_done:
             return
         self._loading_done = True
@@ -1810,6 +1900,7 @@ class AuroraEchoWindow(QWidget):
 
     def _open_settings(self):
         """按配置拉起设置窗口：独立进程，不挡主窗口，也不受主程序退出影响。"""
+        print("[SETTINGS] 打开设置窗")
         if not SETTINGS_PATH.exists():
             print("[设置] 还没建 AuroraEcho-Settings.py，跳过")
             return
@@ -1821,6 +1912,7 @@ class AuroraEchoWindow(QWidget):
 
     def _open_logs(self):
         """日志在哪：logs 目录直接用资源管理器打开，省得用户翻目录。"""
+        print("[LOG] 打开日志目录")
         target = APP_DIR / "logs"
         try:
             target.mkdir(parents=True, exist_ok=True)
@@ -1832,12 +1924,14 @@ class AuroraEchoWindow(QWidget):
     # ---------------- 系统托盘 ----------------
     def _write_tray_icon(self):
         """OnSystemTray 的 icon 参数只收图片路径，所以先落一张 PNG。"""
+        print("[TRAY] 写托盘图标文件")
         path = Path(tempfile.gettempdir()) / "AuroraEcho-tray.png"
         make_tray_pixmap().save(str(path), "PNG")
         return str(path)
 
     def _hide_when_ready(self):
         """加载完 + 托盘起来了，两件都齐了才收窗口——藏早了就没入口叫回来。"""
+        print("[UI] 准备收起窗口")
         if not self._loading_done:
             return
 
@@ -1855,6 +1949,7 @@ class AuroraEchoWindow(QWidget):
 
     def _fade_out_and_hide(self):
         """先淡到全透明再 hide，不然窗口是"啪"一下消失的，很突。"""
+        print("[ANIM] 淡出并隐藏")
         self._cancel_auto_hide()
         if not self.isVisible():
             self.hide()
@@ -1866,6 +1961,7 @@ class AuroraEchoWindow(QWidget):
 
     def _show_from_tray(self):
         """从托盘唤回来：从全透明淡到 REST_OPACITY，而不是直接跳出来。"""
+        print("[UI] 从托盘叫回来")
         self._reload_theme()
         self._cancel_auto_hide()
         self._reveal_input()
@@ -1886,6 +1982,7 @@ class AuroraEchoWindow(QWidget):
 
     def _reload_theme(self):
         """设置窗里换的主题，下次叫出来就生效：重读一次配置，只认外观那两个键。"""
+        print("[CONFIG] 重读主题与快捷键")
         fresh = load_config()
         self._cfg["theme"] = fresh.get("theme", "默认")
         self._cfg["theme video"] = fresh.get("theme video", "")
@@ -1900,6 +1997,7 @@ class AuroraEchoWindow(QWidget):
         快捷键线程也得一起收：它们是 QThread，窗口一销毁它们还在等按键，
         Qt 就会在控制台甩一句 "QThread: Destroyed while thread is still running"。
         """
+        print("[UI] 主窗口关闭")
         self._quitting = True
         self._close_asker()  # 这一步要在摘问答线程之前：先让那句自己回来
         self._stop_voice()
@@ -1910,6 +2008,7 @@ class AuroraEchoWindow(QWidget):
 
     def _close_asker(self):
         """通知语音层"要退了"：正在算的那句提前返回，占着的 REPL 也一起收掉。"""
+        print("[AI] 收掉问答线程")
         asker = self._asker
         if asker is None or not hasattr(asker, "close"):
             return
@@ -1919,6 +2018,7 @@ class AuroraEchoWindow(QWidget):
             print("[引擎] 收尾失败：", exc)
 
     def _stop_voice(self):
+        print("[VOICE] 停掉语音监听")
         if self._ear is not None:
             self._ear.stop()  # 先放开麦克风，别让监听线程拖着进程
             self._ear.wait(1.2)  # 等它退出循环：它可能正卡在那 0.2 秒的一次 read 里
@@ -1930,6 +2030,7 @@ class AuroraEchoWindow(QWidget):
         "QThread: Destroyed while thread '' is still running"。
         摘掉父对象、留个引用，让它自己跑完——反正马上就退出了。
         """
+        print("[THREAD] 摘掉问答线程")
         thread = self._ask_thread
         if thread is not None and thread.isRunning() and thread not in ORPHANS:
             thread.setParent(None)
@@ -1941,6 +2042,7 @@ class AuroraEchoWindow(QWidget):
         和 _detach_ask 一个道理：只是摘父对象、留引用，让它自己跑完，
         不要在窗口析构时把还活着的 QThread 一起带走。
         """
+        print("[THREAD] 摘掉加载线程")
         thread = getattr(self, "_loader", None)
         if thread is not None and thread.isRunning() and thread not in ORPHANS:
             thread.setParent(None)
@@ -2003,6 +2105,7 @@ class AuroraEchoWindow(QWidget):
 
     # ---------------- 无边框拖动 / 快捷键 ----------------
     def mousePressEvent(self, event):
+        print("[UI] 按下窗口")
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_origin = (
                 event.globalPosition().toPoint() - self.frameGeometry().topLeft()
@@ -2015,9 +2118,11 @@ class AuroraEchoWindow(QWidget):
             event.accept()
 
     def mouseReleaseEvent(self, _event):
+        print("[UI] 松开窗口")
         self._drag_origin = None
 
     def keyPressEvent(self, event):
+        print("[INPUT] 窗口按键")
         if event.key() == Qt.Key.Key_Escape:
             # 只有打字框空着才会轮到这儿：Esc 是"收起来"，不是"关程序"。
             # 直接 close() 会把麦克风和正在算的那句一起收掉，叫回来又要重新加载。
@@ -2026,6 +2131,7 @@ class AuroraEchoWindow(QWidget):
             super().keyPressEvent(event)
 
     def _center_on_screen(self):
+        print("[UI] 窗口居中")
         screen = QApplication.primaryScreen()
         if screen is None:
             return
@@ -2041,6 +2147,7 @@ def unload_model():
     优先走接口而不是 ollama 命令：这台机器的 ollama.exe 根本不在 PATH 里，
     以前每次都只能打印一句"释放失败"，模型其实一直挂着。
     """
+    print(f"[MODEL] 卸下 {model}")
     cfg = load_config()
     if not str(cfg.get("ai provider") or "").startswith("Ollama"):
         return  # 用云端的时候本地根本没有模型占着显存
@@ -2092,6 +2199,7 @@ def purge_model_cache(window=None):
     只删大小对得上的那份，用户自己换过模型就不动。删不掉（还锁着）也只是留着，
     下次启动直接命中，不影响使用。
     """
+    print("[CLEAN] 清理解压出来的模型")
     listener = getattr(window, "_listen", None) if window is not None else None
     if listener is None:
         try:

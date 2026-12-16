@@ -21,6 +21,7 @@ _reg_spec.loader.exec_module(registry)
 
 CFG = registry.load_cfg()
 MODEL = CFG.get("model") or "qwen3:8b"
+print(f"[AI] 本地引擎启动，模型 {MODEL}")
 
 messages = {}
 # keep_alive=-1：模型一直留在显存里，别问完一句就放掉。
@@ -78,6 +79,7 @@ def think_setting():
     except Exception:
         level = "普通"
     style, do_think = THINK_STYLE.get(level, ("", True))
+    print(f"[AI] 推理深度 {level}，think={do_think}")
     return (SYSTEM + ("\n" + style if style else "")), do_think
 
 def w(ch):
@@ -115,6 +117,7 @@ while True:
         break
 
     system_text, do_think = think_setting()  # 档位每句现读，改了立刻算数
+    print(f"[AI] 收到提问，{len(problem)} 字")
 
     key, n = problem, 2
     while key in messages:
@@ -138,6 +141,7 @@ while True:
         lines, line_w = 1, 0
 
         label = "思考中..." if turn == 0 else "拉取数据中..."
+        print(f"[AI] 第 {turn + 1} 轮，{label}")
         for i in label:
             cprint(i, color="dark_grey", end="", flush=True)
             tm.sleep(0.1)
@@ -231,6 +235,7 @@ while True:
         answer = "（工具调用次数超限，未能给出回答）"
 
     save(problem, answer, calls)
+    print(f"[AI] 答案 {len(answer)} 字，工具调用 {len(calls)} 次，已写进 ai_out.txt")
     cprint(f"[写入] {OUT_PATH}", color="dark_grey")
 
     messages[key] = answer

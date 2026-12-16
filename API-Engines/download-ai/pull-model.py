@@ -28,6 +28,7 @@ HOST = "http://127.0.0.1:11434"
 def _request(path, payload=None, timeout=10):
     """打 Ollama 的本地 HTTP 接口；GET 和 POST 都走这一个。"""
     url = HOST + path
+    print(f"[DOWNLOAD] {('POST' if payload is not None else 'GET')} {path}")
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         url, data=data, headers={"Content-Type": "application/json"}, method="GET" if data is None else "POST"
@@ -39,8 +40,11 @@ def alive(timeout=1.5):
     """Ollama 服务在不在。"""
     try:
         with _request("/api/tags", timeout=timeout) as resp:
-            return resp.status == 200
-    except Exception:
+            ok = resp.status == 200
+            print(f"[DOWNLOAD] Ollama 在线：{ok}")
+            return ok
+    except Exception as exc:
+        print(f"[DOWNLOAD] Ollama 没在跑：{exc}")
         return False
 
 
@@ -49,7 +53,8 @@ def installed_models():
     try:
         with _request("/api/tags", timeout=3) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-    except Exception:
+    except Exception as exc:
+        print(f"[DOWNLOAD] 读不到已装模型：{exc}")
         return []
     names = []
     for item in data.get("models", []):
@@ -69,6 +74,7 @@ def pull(model):
     不然进度条会在每层之间来回跳。
     """
     Temp.start_pull(model)
+    print(f"[DOWNLOAD] 开始拉模型 {model}")
     layers = {}  # digest -> [completed, total]
     last_write = 0.0
 
@@ -109,22 +115,27 @@ def pull(model):
                     break
 
         Temp.finish_pull()
+        print(f"[DOWNLOAD] {model} 拉完了")
         return True
     except urllib.error.URLError as e:
+        print(f"[ERR] 连不上 Ollama：{e.reason}")
         Temp.finish_pull(f"连不上 Ollama：{e.reason}")
         return False
     except Exception as e:
+        print(f"[ERR] 模型下载失败：{e}")
         Temp.finish_pull(f"下载失败：{e}")
         return False
 
 
 def remove(model):
     """删掉一个模型，给"已安装"那一行留个入口。"""
+    print(f"[DOWNLOAD] 删除模型 {model}")
     try:
         with _request("/api/delete", {"model": model}, timeout=15) as resp:
             resp.read()
         return True
-    except Exception:
+    except Exception as exc:
+        print(f"[ERR] 删除模型失败：{exc}")
         return False
 
 

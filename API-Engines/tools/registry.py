@@ -36,6 +36,7 @@ ORDER = [
 ]
 
 _cache = {}
+print(f"[TOOL] 工具台就绪，目录 {TOOLS_DIR.name}")
 
 
 def _load(path):
@@ -43,6 +44,7 @@ def _load(path):
     key = str(path)
     if key in _cache:
         return _cache[key]
+    print(f"[TOOL] 装载工具文件 {path.name}")
     name = "ae_tool_" + path.stem.replace("-", "_")
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
@@ -60,11 +62,13 @@ def _files():
 
 def tools():
     """全部工具（不管权限开没开），给设置页和调试用。"""
+    print("[TOOL] 清点工具")
     out = []
     for path in _files():
         try:
             m = _load(path)
-        except Exception:
+        except Exception as exc:
+            print(f"[ERR] 工具文件装不上 {path.name}：{exc}")
             continue
         if not hasattr(m, "NAME") or not hasattr(m, "run"):
             continue
@@ -134,15 +138,21 @@ def system_hint(cfg=None):
 def call(name, args=None):
     """按名字执行，参数不对就把错误当结果还回去，别让上层崩。"""
     args = args or {}
+    print(f"[TOOL] 调用 {name}，参数 {len(args)} 个")
     for tool in tools():
         if tool["name"] != name:
             continue
         try:
-            return str(tool["module"].run(**args))
+            result = str(tool["module"].run(**args))
+            print(f"[TOOL] {name} 完成，回 {len(result)} 字")
+            return result
         except TypeError as e:
+            print(f"[ERR] {name} 参数不对：{e}")
             return f"（参数不对：{e}）"
         except Exception as e:
+            print(f"[ERR] {name} 执行失败：{e}")
             return f"（{name} 执行失败：{e}）"
+    print(f"[WARN] 未知工具 {name}")
     return f"（未知工具：{name}）"
 
 

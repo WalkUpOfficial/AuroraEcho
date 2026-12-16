@@ -94,13 +94,18 @@ class _Chain(io.RawIOBase):
 
 def model_parts():
     """按 .001 .002 的顺序取分卷，顺序错了拼出来就是坏的。"""
-    return sorted(MODEL_DIR.glob(PARTS_GLOB))
+    parts = sorted(MODEL_DIR.glob(PARTS_GLOB))
+    print(f"[VOICE] 找到 {len(parts)} 个模型分卷")
+    return parts
 
 
 def _model_ready():
     """磁盘上已经有一份完整可用的模型了吗。"""
     try:
-        return MODEL_FILE.exists() and MODEL_FILE.stat().st_size == MODEL_BYTES
+        ready = MODEL_FILE.exists() and MODEL_FILE.stat().st_size == MODEL_BYTES
+        if ready:
+            print("[VOICE] 模型已在盘上，直接用")
+        return ready
     except OSError:
         return False
 
@@ -132,11 +137,13 @@ def ensure_model(on_status=None):
 
     with _EXTRACT_LOCK:
         if _model_ready():  # 等锁的时候别人已经解好了
+            print("[VOICE] 等锁期间别人已经解好了")
             return True, ""
 
         _drop_stale_parts()
         parts = model_parts()
         if not parts:
+            print(f"[ERR] 语音模型分卷缺失：{MODEL_DIR}")
             return False, f"语音模型缺失：{MODEL_DIR.name}"
 
         # 临时名带 pid + 随机尾巴：万一真有另一个进程在解，也各写各的
@@ -144,6 +151,7 @@ def ensure_model(on_status=None):
             f"{MODEL_FILE.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.part"
         )
         say("正在解压语音模型...")
+        print(f"[VOICE] 开始解压语音模型，临时文件 {temp.name}")
         total = 0
         last = -10
         try:
@@ -160,6 +168,7 @@ def ensure_model(on_status=None):
                         say(f"正在解压语音模型 {min(percent, 99)}%")
             if total != MODEL_BYTES:
                 raise ValueError(f"解压后 {total} 字节，应为 {MODEL_BYTES}")
+            print(f"[VOICE] 解压完成，{total} 字节，开始换名")
 
             # 另一个实例可能正把这份 onnx 映射着（识别器会把文件占住），
             # 这时换名会报 WinError 32；它要是正好解完并换走了我们那份，
@@ -185,6 +194,7 @@ def ensure_model(on_status=None):
             say("语音模型已就绪")
             return True, ""
         except Exception as exc:
+            print(f"[ERR] 模型解压失败：{exc}")
             try:
                 temp.unlink()
             except OSError:
@@ -200,6 +210,7 @@ def purge_model(verbose=True):
     用户自己换过模型的话不动它。
     """
     removed = []
+    print("[VOICE] 退出清理：准备删掉解压出来的模型")
     for leftover in MODEL_DIR.glob("model.int8.onnx.*.part"):
         try:
             # 自己留下的残渣随手清；别的进程刚写出来的（一分钟内）别碰，
@@ -284,15 +295,18 @@ class Ear:
     def start(self):
         if self._thread and self._thread.is_alive():
             return
+        print("[VOICE] 耳朵线程启动")
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name="AuroraEar", daemon=True)
         self._thread.start()
 
     def stop(self):
+        print("[VOICE] 耳朵线程收到停止请求")
         self._stop.set()
 
     def expect_command(self):
         """按下唤出快捷键：下一句话直接当问题，不用再喊唤醒词。"""
+        print("[VOICE] 下一次听到的话直接当问题")
         self._awake = True
 
     def _sync_key(self):
@@ -310,11 +324,13 @@ class Ear:
         key = wake_word()
         if key and key != self._key:
             self._key = key
+            print(f"[VOICE] 唤醒词改成「{key}」")
             self._emit(self.on_status, f"唤醒词已改为「{key}」")
 
     def wait(self, seconds=1.0):
         """退出时等一下监听线程：它可能正卡在一次 read 里，别让它带着窗口一起死。"""
         if self._thread is not None:
+            print(f"[VOICE] 等耳朵线程收手，最多 {seconds} 秒")
             self._thread.join(seconds)
 
     # ---------------- 回调保护 ----------------
@@ -335,8 +351,10 @@ class Ear:
 
     # ---------------- 主循环 ----------------
     def _run(self):
+        print("[VOICE] 耳朵开始准备模型")
         ok, why = ensure_model(lambda text: self._emit(self.on_status, text))
         if not ok:
+            print(f"[ERR] 模型没准备好：{why}")
             self._emit(self.on_status, why)
             return
         try:
@@ -412,14 +430,17 @@ class Ear:
                             self._handle(text)
                         elif self._awake:
                             # 明明在等这一句，却一个字都没解出来：播一声"没听清"，把状态退回去。
+                            print("[VOICE] 这一句没解出字")
                             self._awake = False
                             self._emit(self.on_unclear)
                             self._emit(self.on_status, f"在等「{self._key}」")
                     else:
                         take = []
         except Exception as exc:
+            print(f"[ERR] 监听中断：{exc}")
             self._emit(self.on_status, f"监听中断：{exc}")
         finally:
+            print("[VOICE] 关麦克风")
             try:
                 stream.stop()
                 stream.close()
@@ -437,6 +458,7 @@ class Ear:
         return (s.result.text or "").strip()
 
     def _handle(self, text):
+        print(f"[VOICE] 解出：「{text}」")
         self._sync_key()  # 设置里刚换的唤醒词，下一句就认得出，不用重启
         tail = split_command(text, self._key)
         if tail is None:  # 只叫了一声，等它接着问

@@ -25,6 +25,7 @@ BASE_URL = "https://api.anthropic.com"
 MODEL = "claude-3-5-haiku-latest"  # 便宜够用，想换在设置里填别的模型名
 VERSION = "2023-06-01"  # anthropic-version 头，写死就行
 MAX_TURNS = 4
+print(f"[AI] {NAME} 引擎就绪，默认模型 {MODEL}")
 
 _name = "ae_tools_registry_claude"
 _spec = importlib.util.spec_from_file_location(
@@ -60,8 +61,10 @@ def chat(prompt, api_key, model=None, base_url=None, timeout=60):
     }
     messages = [{"role": "user", "content": prompt}]
     tools = _tools()
+    print(f"[AI] {NAME} 提问：{len(prompt)} 字，模型 {model or MODEL}，可用工具 {len(tools)} 个")
 
-    for _ in range(MAX_TURNS):
+    for turn in range(MAX_TURNS):
+        print(f"[AI] {NAME} 第 {turn + 1} 轮请求")
         body = {"model": model or MODEL, "max_tokens": 1024, "messages": messages}
         if tools:
             body["tools"] = tools
@@ -75,14 +78,17 @@ def chat(prompt, api_key, model=None, base_url=None, timeout=60):
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
+            print(f"[ERR] {NAME} 返回 {e.code}")
             return f"（{NAME} 返回 {e.code}：{e.read().decode('utf-8', 'replace')[:300]}）"
         except Exception as e:
+            print(f"[ERR] {NAME} 调用失败：{e}")
             return f"（{NAME} 调用失败：{e}）"
 
         blocks = data.get("content") or []
         uses = [b for b in blocks if b.get("type") == "tool_use"]
         if not uses:
             text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+            print(f"[AI] {NAME} 出答案，{len(text)} 字")
             return text.strip() or f"（{NAME} 没回正文）"
 
         # Anthropic 要求把助手这轮的原样塞回去，再一条 user 里放全部 tool_result

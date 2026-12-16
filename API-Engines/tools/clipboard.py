@@ -43,15 +43,20 @@ def _open(retry=6, wait=0.02):
 
 
 def read():
+    print("[CLIP] 读剪贴板")
     if not _open():
+        print("[WARN] 剪贴板被占着，读不了")
         return "（剪贴板被别的程序占着）"
     try:
         handle = user32.GetClipboardData(CF_UNICODETEXT)
         if not handle:
+            print("[CLIP] 剪贴板里没文字")
             return "（剪贴板里没有文字）"
         ptr = kernel32.GlobalLock(handle)
         try:
-            return ctypes.wstring_at(ptr) or "（空文本）"
+            text = ctypes.wstring_at(ptr) or "（空文本）"
+            print(f"[CLIP] 读到 {len(text)} 字")
+            return text
         finally:
             kernel32.GlobalUnlock(handle)
     finally:
@@ -59,7 +64,9 @@ def read():
 
 
 def write(text):
+    print(f"[CLIP] 写剪贴板，{len(text or '')} 字")
     if not _open():
+        print("[WARN] 剪贴板被占着，写不进")
         return "（剪贴板被别的程序占着）"
     try:
         user32.EmptyClipboard()
@@ -67,24 +74,30 @@ def write(text):
         size = ctypes.sizeof(buf)
         handle = kernel32.GlobalAlloc(0x0042, size)  # GMEM_MOVEABLE | GMEM_ZEROINIT
         if not handle:
+            print("[ERR] 剪贴板拿不到内存")
             return "（拿不到内存）"
         ptr = kernel32.GlobalLock(handle)
         if not ptr:
+            print("[ERR] 剪贴板那块内存锁不住")
             return "（锁不住那块内存）"
         ctypes.memmove(ptr, ctypes.addressof(buf), size)
         kernel32.GlobalUnlock(handle)
         user32.SetClipboardData(CF_UNICODETEXT, handle)
+        print("[CLIP] 已写进剪贴板")
         return f"（已写入剪贴板，{len(text)} 字）"
     finally:
         user32.CloseClipboard()
 
 
 def run(action, text=""):
+    print(f"[CLIP] 动作 {action}")
     try:
         if action == "read":
             return read()
         if action == "write":
             return write(text)
+        print(f"[WARN] 不认识的剪贴板动作 {action}")
         return f"（不认识的动作：{action}）"
     except Exception as e:
+        print(f"[ERR] 剪贴板操作失败：{e}")
         return f"（剪贴板操作失败：{e}）"

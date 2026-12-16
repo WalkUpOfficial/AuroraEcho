@@ -12,6 +12,7 @@ from pathlib import Path
 NAME = "Qwen"
 BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 MODEL = "qwen-plus"  # 阿里云百炼，OpenAI 兼容模式
+print(f"[AI] {NAME} 引擎就绪，默认模型 {MODEL}")
 
 _name = "ae_loop_qwen"
 _spec = importlib.util.spec_from_file_location(

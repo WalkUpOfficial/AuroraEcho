@@ -34,8 +34,8 @@
     "api url": "http://127.0.0.1:11434",
     "api key": "",
     "word limit": "2000",
-    "model": "qwen3:8b",
-    "thinking level": "极低",
+    "model": "R4C3R/qwen3-8b-heretic:q4_k_m",
+    "thinking level": "情感",
     "timeout": "60",
     "tools enabled": true,
     "perm read file": true,
@@ -78,5 +78,7 @@
     "wake chime": false,
     "wake icon": true,
     "theme": "桃花",
-    "theme video": "E:/文件/视频/12月3日.mp4"
+    "theme video": "E:/文件/视频/12月3日.mp4",
+    "language": "中文",
+    "log language": "English"
 }

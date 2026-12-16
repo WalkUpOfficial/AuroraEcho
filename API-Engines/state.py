@@ -17,6 +17,7 @@ state = {
 
 def set_state(**kw):
     """改一项或几项，顺手盖个时间戳。"""
+    print(f"[STATE] 更新 {', '.join(kw)}")
     state.update(kw)
     state["updated"] = _time.time()
 
@@ -28,6 +29,7 @@ def get_state():
 
 def start_pull(model):
     """开始下载：清掉上一轮的残留，只留模型名。"""
+    print(f"[STATE] 开始拉模型 {model}")
     state.update(
         {"model": model, "percent": 0.0, "status": "pulling manifest", "done": False, "error": ""}
     )
@@ -36,6 +38,7 @@ def start_pull(model):
 
 def finish_pull(error=""):
     """收工：成功就是 100%，失败留原因。"""
+    print(f"[STATE] 拉取结束，{'失败：' + error if error else '成功'}")
     state.update(
         {"percent": 100.0 if not error else state["percent"], "done": not error, "error": error}
     )
@@ -44,6 +47,7 @@ def finish_pull(error=""):
 
 def clear():
     """清空，一开始或关窗时用。"""
+    print("[STATE] 清空状态台")
     state.update(
         {"model": "", "percent": 0.0, "status": "", "done": False, "error": "", "updated": 0.0}
     )

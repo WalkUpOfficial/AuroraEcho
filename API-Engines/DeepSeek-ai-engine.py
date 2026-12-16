@@ -12,6 +12,7 @@ from pathlib import Path
 NAME = "DeepSeek"
 BASE_URL = "https://api.deepseek.com/v1"
 MODEL = "deepseek-chat"  # 便宜好用，写代码也稳
+print(f"[AI] {NAME} 引擎就绪，默认模型 {MODEL}")
 
 _name = "ae_loop_deepseek"
 _spec = importlib.util.spec_from_file_location(

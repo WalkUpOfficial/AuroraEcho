@@ -25,7 +25,9 @@ def vram_total_gb():
     """总显存（GB）。查不到就 0。"""
     mb = _nvidia_smi_mb()
     if not mb:
+        print("[INFO] nvidia-smi 没读到，改问 WMI")
         mb = _wmi_bytes() // (1024 * 1024)
+    print(f"[INFO] 总显存 {round(mb / 1024, 1) if mb else 0.0} GB")
     return round(mb / 1024, 1) if mb else 0.0
 
 
@@ -40,7 +42,8 @@ def _nvidia_smi_mb():
         )
         first = out.stdout.strip().splitlines()[0]
         return int(float(first))
-    except Exception:
+    except Exception as exc:
+        print(f"[INFO] nvidia-smi 用不了：{exc}")
         return 0
 
 
@@ -61,7 +64,8 @@ def _wmi_bytes():
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         return int(out.stdout.strip() or 0)
-    except Exception:
+    except Exception as exc:
+        print(f"[INFO] WMI 也读不到显存：{exc}")
         return 0
 
 
@@ -75,8 +79,11 @@ def fits(size_gb, usable=None):
     """这个模型装不装得下。摸不到显存时一律放行（让用户自己决定）。"""
     usable = usable_gb() if usable is None else usable
     if not vram_total_gb():
+        print(f"[INFO] 显存摸不到，{size_gb}G 的模型直接放行")
         return True
-    return size_gb <= usable
+    ok = size_gb <= usable
+    print(f"[INFO] {size_gb}G 的模型 {'装得下' if ok else '装不下'}（可用 {usable}G）")
+    return ok
 
 
 if __name__ == "__main__":

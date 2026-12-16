@@ -1,17 +1,23 @@
 """日志：每一行都排成同一个样子，排查的时候一眼能扫。
 
 格式固定为：
-    [21:22:41.231] [VOICE]/正在解压语音模型 12%
+    [21:22:41:231] [VOICE/unpacking 12%]
 
-时间在最前（方括号 + 冒号分隔），接着是类型（主类，大写），一个斜杠，
-斜杠后面是当前在做的事（中文）。
+从左到右四段，缺一不可：
+  1. 时间——方括号列表形式，时分秒毫秒一律用冒号隔开（没有逗号、没有小数点）；
+  2. 类型——另起一个方括号，主类，大写英文短词（LOAD / VOICE / AI / UI / ERR…），一眼看出是哪一块在动；
+  3. 一个斜杠，把类型和事情隔开；
+  4. 当前在做的事，默认英文，可在高级里切成中文。
 
 装法分两种，但格式化一直都在：
   - 普通运行：只把控制台的字排成这个格式，不落盘；
   - 设置 → 高级操作里打开「调试日志」：同样的字再抄一份进 logs/，按天切、留 7 天。
 
 类型不用每处手写：代码里照旧 print("[语音] xxx")，这里按 _TAG_KIND 换成 VOICE；
-也可以直接 print("[LOAD] xxx") 或用 say("LOAD", "xxx") 精确指定。
+也可以直接 print("[LOAD] xxx")，或者用 say("LOAD", "xxx") 精确指定。
+
+第 4 段的中英切换交给 i18n：日志里写中文，落盘前按 assets/languages 里的表换。
+换不出来就留着中文——总比把一句话丢了强。
 """
 
 import io
@@ -19,6 +25,7 @@ import json
 import re
 import sys
 import threading
+import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -27,32 +34,59 @@ LOG_DIR = ROOT / "logs"
 CONFIG_PATH = ROOT / "config" / "startup" / "AuroraEcho.json"
 KEEP_DAYS = 7
 
+# 日志语言：和界面语言共用一份语言包，规则在 i18n 里
+try:
+    _here = str(Path(__file__).resolve().parent)
+    if _here not in sys.path:
+        sys.path.insert(0, _here)
+    import i18n as _i18n
+except Exception:  # 语言包坏了也不该让日志装不上
+    _i18n = None
+
+
+def _tr(text):
+    """日志任务那半句按配置换语言；换不了就原样。"""
+    if _i18n is None or not text:
+        return text
+    try:
+        return _i18n.log_text(text)
+    except Exception:
+        return text
+
 _lock = threading.Lock()
 _fh = None
 _installed = False
 _orig_out = None
 _orig_err = None
+_name = "AuroraEcho"
 
 # 中文标签 → 类型。类型一律大写英文：短、对齐、扫一眼就知道是哪一块。
 _TAG_KIND = {
     "配置": "CONFIG",
     "参数": "CONFIG",
     "设置": "SETTINGS",
+    "设置窗": "SETTINGS",
     "唤出": "WAKE",
     "唤醒": "WAKE",
+    "输入": "INPUT",
+    "打字": "INPUT",
     "自启": "STARTUP",
+    "启动": "BOOT",
     "日志": "LOG",
     "朗读": "TTS",
     "线程": "THREAD",
     "音效": "SOUND",
     "快捷键": "KEY",
+    "按键": "KEY",
     "语音": "VOICE",
     "听到": "VOICE",
+    "麦克风": "VOICE",
     "状态": "STATE",
     "预热": "MODEL",
     "预热失败": "MODEL",
     "释放": "MODEL",
     "释放失败": "MODEL",
+    "模型": "MODEL",
     "托盘": "TRAY",
     "操控": "TOOL",
     "工具": "TOOL",
@@ -62,22 +96,33 @@ _TAG_KIND = {
     "加载": "LOAD",
     "界面": "UI",
     "窗口": "UI",
+    "动画": "ANIM",
     "主题": "THEME",
     "错误": "ERR",
+    "异常": "ERR",
+    "权限": "PERM",
 }
 
 _ASCII_KIND = re.compile(r"^[A-Z][A-Z0-9_]{0,11}$")
 _TAG = re.compile(r"^\[([^\[\]]{1,16})\]\s*(.*)$")
-_BAD = re.compile(r"失败|错误|异常|Error|Traceback|拒绝|无效")
-_LINE = re.compile(r"^\[\d{2}:\d{2}:\d{2}\.\d{3}\] \[")
+_BAD = re.compile(r"失败|错误|异常|Error|Traceback|拒绝|无效|找不到")
+# 本模块自己排好的行：新格式（冒号毫秒 + 第二个方括号）、旧格式（点毫秒、单括号）都认
+_DONE = re.compile(
+    r"^\[\d{2}:\d{2}:\d{2}[:.]\d{3}\]\s*\[?[A-Z][A-Z0-9_]{0,11}/"
+)
+
+
+def stamp(at=None):
+    """时间戳：方括号列表、冒号分到底，毫秒也是冒号。"""
+    return (at or datetime.now()).strftime("[%H:%M:%S:%f")[:-3] + "]"
 
 
 def kind_task(line):
-    """把一行拆成（类型, 事情）。已经是新格式的行原样放回去。"""
+    """把一行拆成（类型, 事情）。已经是排好格式的行原样放回去。"""
     text = str(line).rstrip("\r")
     if not text.strip():
         return None, ""
-    if _LINE.match(text):
+    if _DONE.match(text):
         return None, text  # 已经排好了，别再套一层
     match = _TAG.match(text)
     if match:
@@ -92,17 +137,60 @@ def kind_task(line):
 
 
 def format_line(line):
-    """排成 [时间] [类型]/事情。空行原样返回空串。"""
+    """排成 [时间] [类型/事情]。空行原样返回空串。"""
     kind, task = kind_task(line)
     if kind is None:
         return task
-    stamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
-    return f"[{stamp}] [{kind}]/{task}" if task else f"[{stamp}] [{kind}]"
+    task = _tr(task)
+    return f"{stamp()} [{kind}/{task}]" if task else f"{stamp()} [{kind}/]"
+
+
+def _write(out):
+    """一行排好的字：控制台一份、（开了调试日志时）文件再一份。"""
+    global _orig_out
+    text = out + "\n"
+    target = _orig_out if _orig_out is not None else sys.__stdout__
+    if target is not None:
+        try:
+            target.write(text)
+            target.flush()
+        except Exception:
+            pass
+    if _fh is not None:
+        try:
+            _fh.write(text)
+            _fh.flush()
+        except Exception:
+            pass
 
 
 def say(kind, task):
-    """直接指定类型打一行，比 print("[标签] …") 更明确。"""
-    print(f"[{str(kind).upper()}] {task}")
+    """直接指定类型打一行。kind 可以是 VOICE 这种短词，也可以写中文（语音）。"""
+    tag = str(kind).strip()
+    if not _ASCII_KIND.match(tag):
+        tag = _TAG_KIND.get(tag, "INFO")
+    _write(f"{stamp()} [{tag}/{_tr(task)}]")
+
+
+# 简写：写日志时少敲几个字，代码里读起来也顺
+def log(kind, task):
+    say(kind, task)
+
+
+def warn(task):
+    say("WARN", task)
+
+
+def err(task):
+    say("ERR", task)
+
+
+def fail(task, exc=None):
+    """失败的统一写法：带上异常类型和原文，别只剩一句「出错了」。"""
+    if exc is None:
+        say("ERR", task)
+        return
+    say("ERR", f"{task}：{type(exc).__name__} {exc}")
 
 
 class _Null(io.TextIOBase):
@@ -145,18 +233,19 @@ class _Tee(io.TextIOBase):
 
     def _emit(self, line):
         out = format_line(line)
-        if out:
+        if not out:
+            return
+        try:
+            self._orig.write(out + "\n")
+            self._orig.flush()
+        except Exception:
+            pass
+        if self._fh is not None:
             try:
-                self._orig.write(out + "\n")
-                self._orig.flush()
+                self._fh.write(out + "\n")
+                self._fh.flush()
             except Exception:
                 pass
-            if self._fh is not None:
-                try:
-                    self._fh.write(out + "\n")
-                    self._fh.flush()
-                except Exception:
-                    pass
 
     def flush(self):
         try:
@@ -215,7 +304,8 @@ def setup(name="AuroraEcho", force=None):
     force=True 时无视配置直接写文件（测试用）。返回日志文件路径，没落盘返回空串。
     已经装过再调用，只在「本来没落盘、现在要落盘」时补开文件，不会把管道套两层。
     """
-    global _fh, _installed, _orig_out, _orig_err
+    global _fh, _installed, _orig_out, _orig_err, _name
+    _name = name
     want_file = enabled() if force is None else force
     if _installed:
         if want_file and _fh is None:
@@ -224,7 +314,9 @@ def setup(name="AuroraEcho", force=None):
                 if isinstance(stream, _Tee):
                     stream.set_file(_fh)
             if _fh is not None:
-                print(f"[LOG] 已开始落盘 {_fh.name}")
+                say("LOG", f"已开始落盘 {_fh.name}")
+        elif not want_file and _fh is not None:
+            stop()
         return _fh.name if _fh is not None else ""
 
     if want_file:
@@ -235,10 +327,26 @@ def setup(name="AuroraEcho", force=None):
     sys.stderr = _Tee(sys.stderr, _fh)
     _installed = True
     if _fh is not None:
-        print(f"[LOG] 写入 {_fh.name}")
+        say("LOG", f"调试日志开着，写入 {_fh.name}")
         return str(_fh.name)
-    print("[LOG] 调试日志关着，只排在控制台")
+    say("LOG", "调试日志关着，只排在控制台（要落盘就去高级里打开）")
     return ""
+
+
+def hook():
+    """未捕获异常也排成同一格式：不然 Traceback 是一堆没头没尾的光板行。"""
+    def report(exc_type, exc, tb):
+        say("ERR", "未捕获的异常：")
+        for line in "".join(traceback.format_exception(exc_type, exc, tb)).splitlines():
+            say("ERR", line)
+
+    sys.excepthook = report
+    try:  # 子线程里的异常默认只打到 stderr，这里一并接管
+        threading.excepthook = lambda arg: report(
+            arg.exc_type, arg.exc_value, arg.exc_traceback
+        )
+    except Exception:
+        pass
 
 
 def _open_file(name):
@@ -248,7 +356,7 @@ def _open_file(name):
         path = LOG_DIR / f"{name}-{datetime.now():%Y-%m-%d}.log"
         return path.open("a", encoding="utf-8", buffering=1)
     except Exception as exc:  # 日志本身不该拦住程序启动
-        print("[LOG] 打不开日志文件：", exc)
+        say("ERR", f"打不开日志文件：{exc}")
         return None
 
 
@@ -260,12 +368,12 @@ def stop():
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, _Tee):
             stream.set_file(None)
+    say("LOG", "已停用落盘，只排在控制台")
     try:
         if fh is not None:
             fh.close()
     except Exception:
         pass
-    print("[LOG] 已停用落盘，只排在控制台")
 
 
 def latest_log():

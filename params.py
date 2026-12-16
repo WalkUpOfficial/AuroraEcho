@@ -17,7 +17,8 @@ def load():
     """读覆盖表；读不到就当没改过。"""
     try:
         raw = json.loads(CONFIG.read_text(encoding="utf-8"))
-    except Exception:
+    except Exception as exc:
+        print(f"[PARAM] 配置读不到，覆盖表当空：{exc}")
         return {}
     table = raw.get("params")
     return table if isinstance(table, dict) else {}
@@ -52,6 +53,7 @@ def apply(namespace):
     """把覆盖表套到一个模块的 globals() 上，只认它本来就有的大写常量。"""
     table = load()
     if not table:
+        print("[PARAM] 没有覆盖项")
         return
     for name, text in table.items():
         if name not in namespace:
@@ -61,5 +63,6 @@ def apply(namespace):
             continue
         value = convert(origin, text)
         if value is None or type(value) is not type(origin):
+            print(f"[PARAM] 跳过 {name}（{text!r} 跟原值的类型对不上）")
             continue
         namespace[name] = value

@@ -52,12 +52,15 @@ def ask(text):
     """同步调用：说一句，等一段回答。调用方自己丢线程里跑。"""
     text = (text or "").strip()
     if not text or _STOP.is_set():
+        print("[ASK] 空话或正在退出，直接返回")
         return ""
     cfg = load_cfg()
     provider = cfg.get("ai provider") or "Ollama（离线）"
     script = ENGINES / engine_file(provider)
+    print(f"[ASK] 交给 {provider}，{len(text)} 字")
 
     if not script.exists():
+        print(f"[ERR] 找不到引擎文件 {script.name}")
         return f"（找不到 {script.name}）"
     if provider.startswith("Ollama"):
         return _ask_ollama(script, text)
@@ -84,6 +87,7 @@ def _repl(script):
     if _PROC is not None and _PROC.poll() is None and _PROC_SCRIPT == str(script):
         return _PROC
 
+    print(f"[ASK] 起一个本地引擎进程 pid 待定：{script.name}")
     _stop_repl()
     env = dict(os.environ)  # 环境变量里可能已经有 PYTHONIOENCODING，先拷贝再覆盖
     env["PYTHONIOENCODING"] = "utf-8"
@@ -97,6 +101,7 @@ def _repl(script):
         creationflags=NO_WINDOW,
     )
     _PROC_SCRIPT = str(script)
+    print(f"[ASK] 本地引擎已起，pid {_PROC.pid}")
     return _PROC
 
 
@@ -107,6 +112,7 @@ def _stop_repl():
     proc, _PROC, _PROC_SCRIPT = _PROC, None, None
     if proc is None:
         return
+    print(f"[ASK] 收掉本地引擎 pid {proc.pid}")
     try:
         if proc.poll() is None:
             proc.stdin.write(b"exit\n")
@@ -129,6 +135,7 @@ def close():
     模型本身不在这儿卸——AuroraEcho 退出时统一 keep_alive=0，中途一句都不放。
     """
     _STOP.set()
+    print("[ASK] 收到退出信号，收手")
     if _LOCK.acquire(timeout=2.0):  # 等那一句自己收手，最多两秒
         try:
             _stop_repl()
@@ -146,6 +153,7 @@ def _ask_ollama(script, text):
         if _STOP.is_set():
             return ""
         start = OUT_PATH.stat().st_size if OUT_PATH.exists() else 0
+        print(f"[ASK] 写进本地引擎，从输出第 {start} 字节往后等")
         proc = _repl(script)
         if proc is None:
             return ""
@@ -163,12 +171,16 @@ def _ask_ollama(script, text):
                         chunk = f.read()
                     answer = _pull_answer(chunk)
                     if answer:
+                        print(f"[ASK] 本地答案到手，{len(answer)} 字")
                         return answer
                 if proc.poll() is not None:
+                    print("[WARN] 本地引擎自己退了")
                     _stop_repl()  # 它自己退了（崩了 / 被杀），下次重开一个
                     return "（本地引擎退出了，下次提问会重新连）"
+            print("[WARN] 本地模型超时没回话")
             return "（本地模型超时没回话）"
         except Exception as exc:
+            print(f"[ERR] 本地引擎出错：{exc}")
             _stop_repl()
             return f"（本地引擎出错：{exc}）"
 
@@ -189,7 +201,9 @@ def _pull_answer(chunk):
 def _ask_api(script, text, cfg):
     key = cfg.get("api key") or ""
     if not key:
+        print(f"[WARN] {cfg.get('ai provider')} 没填 API Key")
         return f"（{cfg.get('ai provider')} 还没填 API Key）"
+    print(f"[ASK] 调云端引擎 {script.name}")
     try:
         done = subprocess.run(
             [EXE, str(script), key, text],
@@ -199,10 +213,13 @@ def _ask_api(script, text, cfg):
             creationflags=NO_WINDOW,
         )
     except subprocess.TimeoutExpired:
+        print("[WARN] 云端接口超时")
         return "（云端接口超时）"
     except Exception as exc:
+        print(f"[ERR] 云端调用失败：{exc}")
         return f"（调用失败：{exc}）"
     out = done.stdout.decode("utf-8", "replace").strip()
+    print(f"[ASK] 云端回来了，退出码 {done.returncode}，{len(out)} 字")
     return out or f"（没有输出，退出码 {done.returncode}）"
 
 

@@ -12,6 +12,7 @@ from pathlib import Path
 NAME = "Kimi"
 BASE_URL = "https://api.moonshot.cn/v1"
 MODEL = "moonshot-v1-32k"  # 月之暗面，长上下文见长
+print(f"[AI] {NAME} 引擎就绪，默认模型 {MODEL}")
 
 _name = "ae_loop_kimi"
 _spec = importlib.util.spec_from_file_location(
