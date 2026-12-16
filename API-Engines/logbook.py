@@ -31,6 +31,7 @@ import json
 import re
 import sys
 import threading
+import time
 import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -39,6 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]  # API-Engines -> 仓库根
 LOG_DIR = ROOT / "logs"
 CONFIG_PATH = ROOT / "config" / "startup" / "AuroraEcho.json"
 KEEP_DAYS = 7
+LINE_GAP = 0.02  # 每行之间停多少秒：0 就是一口气刷完
 
 # 日志语言：和界面语言共用一份语言包，规则在 i18n 里
 try:
@@ -96,6 +98,7 @@ _TAG_KIND = {
     "托盘": "TRAY",
     "操控": "TOOL",
     "工具": "TOOL",
+    "模块": "MODULE",
     "引擎": "AI",
     "常驻": "APP",
     "清理": "CLEAN",
@@ -156,7 +159,13 @@ _MODULE = {
     "PARAM": "Param",
     "DOWNLOAD": "Download",
     "I18N": "Lang",
+    "MODULE": "Module",
+    "BRAIN": "Think",
+    "MEM": "Memory",
 }
+
+# 缩写本来就该全大写，抬头时别给改成 Ui / Ai
+_KEEP_CAPS = {"UI", "AI", "IO", "ID", "URL", "API", "GPU", "CPU", "VRAM", "TTS", "STT", "IPC"}
 
 # 话说里带这些词，就说明这件事办完了：动名词换成过去式（ING → ED）
 _ED_WORDS = re.compile(
@@ -186,6 +195,10 @@ def _title(word):
         return w
     if w.lower() in ("ing", "ed"):
         return w.upper()
+    if w in _KEEP_CAPS:  # UI / AI 这种缩写本来就是大写，别再按单词改
+        return w
+    if w.isupper():  # MODULE、VOICE 这种标签：Module、Voice
+        return w[:1] + w[1:].lower()
     return w[:1].upper() + w[1:]
 
 
@@ -234,7 +247,11 @@ def format_line(line):
 
 
 def _write(out):
-    """一行排好的字：控制台一份、（开了调试日志时）文件再一份。"""
+    """一行排好的字：控制台一份、（开了调试日志时）文件再一份。
+
+    每行之间停 LINE_GAP 秒——一下刷一整屏太快，字都看不清，
+    停一停，滚起来像 Minecraft 那种日志流。
+    """
     global _orig_out
     text = out + "\n"
     target = _orig_out if _orig_out is not None else sys.__stdout__
@@ -250,6 +267,8 @@ def _write(out):
             _fh.flush()
         except Exception:
             pass
+    if LINE_GAP > 0:
+        time.sleep(LINE_GAP)
 
 
 def say(kind, task):

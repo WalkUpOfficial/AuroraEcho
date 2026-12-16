@@ -90,7 +90,7 @@ ORPHANS = []
 
 def load_module(path, name):
     """按路径加载一个模块：voice 下面那些文件带减号、又不是包，只能这么引。"""
-    print(f"[MODULE] 装载模块 {name}")
+    print(f"[MODULE] loading module {name}")
     spec = importlib.util.spec_from_file_location(name, str(path))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

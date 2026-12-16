@@ -44,7 +44,7 @@ _CJK = re.compile(r"[\u3400-\u9fff]")  # 汉字：片段紧贴着它就算词内
 # 一整段连续的中文（含中文标点）：日志翻译按段走，一段一个词条
 _CJK_RUN = re.compile(r"[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]+")
 
-print(f"[I18N] 语言包目录 {LANG_DIR}")
+print(f"[I18N] language packs: {LANG_DIR}")
 
 
 # ---------------- 配置 ----------------
@@ -138,7 +138,7 @@ def ui(text):
         key = str(text)
         if key not in _missing:
             _missing.add(key)
-            print(f"[WARN] 缺翻译：{key[:40]}")
+            print(f"[WARN] missing translation: {key[:40]}")
         return text
     return hit
 
@@ -149,7 +149,7 @@ def log_text(text):
     中文模式直接返回；英文模式一个中文字都不该留——
     所以表是按「最长中文段」建的：把一句话切成一段段连续汉字，
     每段单独查表。数字、路径、变量夹在中间，原样不动。
-    漏掉的段会打一条 [WARN] 缺翻译，方便回头补。
+    漏掉的段会打一条 [WARN] missing translation，方便回头补。
 
     拼回去时只在两边都是字母数字的地方补一个空格，
     免得「unpacked,239233841 bytes」黏在一起。
@@ -174,7 +174,7 @@ def log_text(text):
         if picked is None:
             if run not in _missing:
                 _missing.add(run)
-                print(f"[WARN] 缺翻译：{run[:40]}")
+                print(f"[WARN] missing translation: {run[:40]}")
             picked = run
         pieces.append(picked)
         pos = match.end()
