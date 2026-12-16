@@ -1,14 +1,14 @@
 """日志：每一行都排成同一个样子，排查的时候一眼能扫。
 
 格式固定为：
-    [21:22:41:231] [(VOICE)/(unpacking 12%)]
+    [21:22:41] [VOICE/unpacking 12%]
 
-从左到右四段，缺一不可：
-  1. 时间——方括号列表形式，时分秒毫秒一律用冒号隔开（没有逗号、没有小数点）；
-  2. 第二个方括号里分两格：圆括号包住「现在跑的模块」，大写英文短词
+从左到右三段，缺一不可：
+  1. 时间——方括号列表形式，时分秒三节，冒号隔开，不带毫秒；
+  2. 第二个方括号里分两格：前半是「现在跑的模块」，大写英文短词
      （LOAD / VOICE / AI / UI / ERR…），一眼看出是哪一块在动；
-  3. 一个斜杠，把模块和事隔开；
-  4. 又一个圆括号包住「当前在做的操作」，默认英文，可在高级里切成中文。
+  3. 一个斜杠，把模块和事隔开，后半是「当前在做的操作」，
+     默认英文，可在高级里切成中文。
 
 装法分两种，但格式化一直都在：
   - 普通运行：只把控制台的字排成这个格式，不落盘；
@@ -17,7 +17,7 @@
 类型不用每处手写：代码里照旧 print("[语音] xxx")，这里按 _TAG_KIND 换成 VOICE；
 也可以直接 print("[LOAD] xxx")，或者用 say("LOAD", "xxx") 精确指定。
 
-第 4 段的中英切换交给 i18n：日志里写中文，落盘前按 assets/languages 里的表换。
+第 3 段的中英切换交给 i18n：日志里写中文，落盘前按 assets/languages 里的表换。
 换不出来就留着中文——总比把一句话丢了强。
 """
 
@@ -107,15 +107,15 @@ _TAG_KIND = {
 _ASCII_KIND = re.compile(r"^[A-Z][A-Z0-9_]{0,11}$")
 _TAG = re.compile(r"^\[([^\[\]]{1,16})\]\s*(.*)$")
 _BAD = re.compile(r"失败|错误|异常|Error|Traceback|拒绝|无效|找不到")
-# 本模块自己排好的行：新格式（冒号毫秒 + [(类型)/(事)]）、旧格式（点毫秒、单括号）都认
+# 本模块自己排好的行：新格式（秒级 + [类型/事]）、老格式（带毫秒、带圆括号）都认
 _DONE = re.compile(
-    r"^\[\d{2}:\d{2}:\d{2}[:.]\d{3}\]\s*\[?\(?[A-Z][A-Z0-9_]{0,11}\)?/"
+    r"^\[\d{2}:\d{2}:\d{2}(?:[:.]\d{3})?\]\s*\[?\(?[A-Z][A-Z0-9_]{0,11}\)?/"
 )
 
 
 def stamp(at=None):
-    """时间戳：方括号列表、冒号分到底，毫秒也是冒号。"""
-    return (at or datetime.now()).strftime("[%H:%M:%S:%f")[:-3] + "]"
+    """时间戳：方括号列表，时分秒三节，不掺毫秒。"""
+    return (at or datetime.now()).strftime("[%H:%M:%S]")
 
 
 def kind_task(line):
@@ -138,12 +138,12 @@ def kind_task(line):
 
 
 def format_line(line):
-    """排成 [时间] [(类型)/(事情)]。空行原样返回空串。"""
+    """排成 [时间] [类型/事情]。空行原样返回空串。"""
     kind, task = kind_task(line)
     if kind is None:
         return task
     task = _tr(task)
-    return f"{stamp()} [({kind})/({task})]"
+    return f"{stamp()} [{kind}/{task}]" if task else f"{stamp()} [{kind}/]"
 
 
 def _write(out):
@@ -170,7 +170,7 @@ def say(kind, task):
     tag = str(kind).strip()
     if not _ASCII_KIND.match(tag):
         tag = _TAG_KIND.get(tag, "INFO")
-    _write(f"{stamp()} [({tag})/({_tr(task)})]")
+    _write(f"{stamp()} [{tag}/{_tr(task)}]")
 
 
 # 简写：写日志时少敲几个字，代码里读起来也顺

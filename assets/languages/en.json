@@ -495,6 +495,8 @@
     "工具文件": "tool file",
     "装不上": "failed to load",
     "可用": "usable",
-    "  ": " "
+    "  ": " ",
+    "解压语音模型": "unpacking voice model",
+    "解压语音模型 100%": "unpacking voice model 100%"
   }
 }
