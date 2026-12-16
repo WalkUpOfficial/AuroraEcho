@@ -41,6 +41,8 @@ _cfg_cache = {"mtime": None, "cfg": {}}
 _missing = set()  # 已经喊过"这句没翻"的中文原文，同一个只喊一次，别刷屏
 
 _CJK = re.compile(r"[\u3400-\u9fff]")  # 汉字：片段紧贴着它就算词内，别拆
+# 一整段连续的中文（含中文标点）：日志翻译按段走，一段一个词条
+_CJK_RUN = re.compile(r"[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]+")
 
 print(f"[I18N] 语言包目录 {LANG_DIR}")
 
@@ -142,14 +144,15 @@ def ui(text):
 
 
 def log_text(text):
-    """日志里的任务那半句：先整句查，再按片段替换。
+    """日志里的任务那半句：整句先查，查不到就按「中文段」逐段换。
 
-    中文模式直接返回；英文模式最差也就是原样留着中文，
-    总比丢一句话、只剩个类型名强。
+    中文模式直接返回；英文模式一个中文字都不该留——
+    所以表是按「最长中文段」建的：把一句话切成一段段连续汉字，
+    每段单独查表。数字、路径、变量夹在中间，原样不动。
+    漏掉的段会打一条 [WARN] 缺翻译，方便回头补。
 
-    片段只认「独立站着」的那种：前后要么是句子的头尾，要么是空格、
-    数字、标点这类非汉字。不然「正在加载模型」会被啃成「正在加载model」，
-    半句中文半句英文，比全中文还难读。
+    拼回去时只在两边都是字母数字的地方补一个空格，
+    免得「unpacked,239233841 bytes」黏在一起。
     """
     if not text:
         return text
@@ -161,32 +164,35 @@ def log_text(text):
     hit = table["log"].get(body)
     if hit is not None:
         return hit
-    for key, value in table["log_keys"]:
-        if not key or key not in body:
+    pieces = []
+    pos = 0
+    for match in _CJK_RUN.finditer(body):
+        if match.start() > pos:
+            pieces.append(body[pos : match.start()])
+        run = match.group(0)
+        picked = table["log"].get(run)
+        if picked is None:
+            if run not in _missing:
+                _missing.add(run)
+                print(f"[WARN] 缺翻译：{run[:40]}")
+            picked = run
+        pieces.append(picked)
+        pos = match.end()
+    if pos < len(body):
+        pieces.append(body[pos:])
+    return _glue(pieces)
+
+
+def _glue(pieces):
+    """把碎块拼回一句：两边都是字母数字的，中间补一个空格。"""
+    out = ""
+    for piece in pieces:
+        if not piece:
             continue
-        body = _swap_whole(body, key, value)
-    return body
-
-
-def _swap_whole(body, key, value):
-    """只换站在词边界上的那几处，半个词里不硬塞英文。"""
-    out = []
-    start = 0
-    while True:
-        at = body.find(key, start)
-        if at < 0:
-            out.append(body[start:])
-            break
-        before = body[at - 1] if at > 0 else ""
-        after = body[at + len(key)] if at + len(key) < len(body) else ""
-        if not _CJK.match(before) and not _CJK.match(after):
-            out.append(body[start:at])
-            out.append(value)
-            start = at + len(key)
-        else:
-            out.append(body[start : at + len(key)])
-            start = at + len(key)
-    return "".join(out)
+        if out and out[-1].isalnum() and piece[0].isalnum():
+            out += " "
+        out += piece
+    return re.sub(r" {2,}", " ", out).strip()
 
 
 # 老名字留着：早先的代码里写的是 tr(...)，别为改个名去翻整个仓库

@@ -48,7 +48,7 @@
     "custom tts": false,
     "lock screen": true,
     "debug log": true,
-    "tts engine": "系统自带",
+    "tts engine": "Edge TTS",
     "tts voice": "",
     "hotkey": "Ctrl+Alt+Space",
     "params": {
