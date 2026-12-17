@@ -18,6 +18,12 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
+
+# 自带的 System32 库放在 assets/include 里，跟着仓库走，不必装到 Python 目录下
+_INCLUDE = Path(__file__).resolve().parent / "assets" / "include"
+if _INCLUDE.is_dir() and str(_INCLUDE) not in sys.path:
+    sys.path.insert(0, str(_INCLUDE))
+
 import System32
 import os
 

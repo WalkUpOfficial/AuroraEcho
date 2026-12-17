@@ -35,6 +35,7 @@ AuroraEcho-Standard/
 │  ├─ voice/                listen.py 唤醒与识别、ask.py 提问、tts.py 朗读
 │  └─ download-ai/          模型拉取、显存估算
 ├─ assets/
+│  ├─ include/              自带外部库：System32.py（跟着仓库走，不依赖 Python 目录）
 │  ├─ languages/            en.json / zh.json（日志 430+ 条、界面 160+ 条）
 │  ├─ models/               sense-voice 语音模型（xz 分卷，首次运行解压）
 │  └─ sound/                wake.mp3 / unclear.mp3
@@ -52,7 +53,7 @@ AuroraEcho-Standard/
 | Python | 3.13（开发环境 3.13.7） |
 | 本地模型 | Ollama 跑在 `127.0.0.1:11434`，默认指向一个 qwen3 8B 量化模型（在 `config/params.json` 的 `ollama` 节改） |
 | 依赖库 | `PyQt6`、`ollama`、`edge-tts`、`sherpa-onnx`、`sounddevice`、`numpy`、`beautifulsoup4`、`pyperclip`、`termcolor` |
-| 自研库 | `System32`（Windows 原生封装，需要在 `sys.path` 里） |
+| 自研库 | `System32.py`，已放进 `assets/include/`，启动时自动加进 `sys.path` |
 
 ```powershell
 pip install PyQt6 ollama edge-tts sherpa-onnx sounddevice numpy beautifulsoup4 pyperclip termcolor
@@ -189,7 +190,6 @@ conf.apply(globals(), "AuroraEcho")   # 把这一节的常量注入模块全局
 | `AuroraEcho-Pro` | 专业版 |
 | `AuroraEcho-Ultra` | 旗舰版 |
 | `AuroraEcho-Mini` | 最小版，只保留核心问答 |
-| `AuroraEcho-Nano` | 最小极致版，极致精简 |
 
 除了 Standard，其余几档还是空目录，等着往里搬代码。
 

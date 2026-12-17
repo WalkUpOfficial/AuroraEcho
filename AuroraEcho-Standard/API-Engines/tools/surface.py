@@ -19,6 +19,9 @@ import sys
 import sys as _sys
 from pathlib import Path as _Path
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
+_include = _Path(__file__).resolve().parents[2] / "assets" / "include"
+if _include.is_dir() and str(_include) not in _sys.path:
+    _sys.path.insert(0, str(_include))  # 自带的 System32 库在 assets/include
 import conf as _conf
 _conf.apply(globals(), "tool-surface")
 
