@@ -1847,41 +1847,49 @@ class AuroraEchoWindow(QWidget):
         """按字数排一个"多久之后收起来"的表。
 
         短答案两秒多就够，长答案按每字 45ms 往上加，最多 12 秒。
-        鼠标停在窗口上、或者打字框里有字的时候不排——那是在看，不是在等它消失。
+        只有打字框里有字才不排——那是在写下一句。
+        鼠标停在窗口上不拦：光标常常就停在窗口中间，一拦就永远收不起来了。
         """
         print("[UI] 自动收起计时开始")
-        self._cancel_auto_hide()
+        self._hide_timer.stop()  # 重排就静默掐掉上一段，别在日志里喊"取消"
         if not self._cfg.get("auto hide after answer", True):
+            print("[UI] auto hide is off in settings, stay")
             return
         if not self._cfg.get("stay in tray", True):
+            print("[UI] not staying in tray, no auto hide")
             return  # 不常驻的配置根本就不会藏，别排这个表
-        if not self.isVisible() or self.underMouse():
+        if not self.isVisible():
+            print("[UI] window not visible, no auto hide")
             return
         if self._input.text().strip():
+            print("[UI] typing in progress, hold the window")
             return
         ms = ANSWER_BASE_MS + len(text) * ANSWER_PER_CHAR_MS
-        self._hide_timer.start(int(min(ANSWER_MAX_MS, ms)))
+        span = int(min(ANSWER_MAX_MS, ms))
+        self._hide_timer.start(span)
+        print(f"[UI] auto hide in {span} ms")
 
     def _auto_hide(self):
-        """到点了：真要收的话先淡出去。中途被鼠标/打字打断就再等等。"""
+        """到点了：真要收的话先淡出去。正在打下一句就再等等。"""
         print("[UI] 自动收起窗口")
-        if self._input.text().strip() or self.underMouse():
+        if self._input.text().strip():
+            print("[UI] still typing, re-arm")
             self._arm_auto_hide(self._answer.text())
             return
         if self._ask_thread is not None and self._ask_thread.isRunning():
+            print("[UI] another question is running, let it re-arm")
             return  # 又问了新的一句，交给那次回答重新排表
         self._fade_out_and_hide()
 
     def enterEvent(self, event):
-        """鼠标一进来就是"我在看"，别在这时候把窗口收掉。"""
+        """鼠标进来不拦收窗口：光标常常就停在窗口上，一进来就取消等于永远不收起。"""
         print("[UI] 鼠标进入窗口")
-        self._cancel_auto_hide()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        """鼠标走了：回答还在屏幕上就重新开始数。"""
+        """鼠标走了：回答还在屏幕上、表又没在走，就重新开始数。"""
         print("[UI] 鼠标离开窗口")
-        if self._answer.isVisible():
+        if self._answer.isVisible() and not self._hide_timer.isActive():
             self._arm_auto_hide(self._answer.text())
         super().leaveEvent(event)
 

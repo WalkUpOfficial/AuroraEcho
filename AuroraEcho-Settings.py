@@ -340,20 +340,26 @@ LANG_ROW_H = 62  # 外观页顶上"界面语言"那行的高度
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "AuroraEcho"
 
+_BASE = None  # 打开设置窗时读到的那份配置，保存时拿它判断"哪些键真的被改过"
+
 
 def load_config():
     """读配置，缺键补默认，坏值丢掉——不认识的自定义键原样留着。"""
+    global _BASE
     print("[CONFIG] 读取配置")
     cfg = dict(DEFAULT_CONFIG)
     try:
         raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     except FileNotFoundError:
+        _BASE = dict(cfg)
         return cfg
     except Exception as exc:
         print("[配置] 解析失败，用默认值：", exc)
+        _BASE = dict(cfg)
         return cfg
 
     if not isinstance(raw, dict):
+        _BASE = dict(cfg)
         return cfg
 
     for key, value in raw.items():
@@ -362,12 +368,32 @@ def load_config():
             print(f"[配置] {key} 需要 true/false，忽略 {value!r}")
             continue
         cfg[key] = value
+    _BASE = dict(cfg)
     return cfg
 
 
 def save_config(cfg):
-    """先写临时文件再替换，避免写到一半断电留个半截 JSON。"""
+    """先写临时文件再替换，避免写到一半断电留个半截 JSON。
+
+    写之前先跟磁盘上那份合并，只落"这次真的改过"的键。
+    设置窗一开就是好几分钟，这期间主程序或另一个设置窗可能改过配置；
+    拿上一整份旧快照盖回去，等于把别人刚打开的功能又关掉——
+    "自动朗读明明开了却不念"就是这么来的。
+    """
     print("[CONFIG] 写配置")
+    if _BASE is not None:
+        try:
+            fresh = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(fresh, dict):
+                merged = dict(fresh)
+                for key, value in cfg.items():
+                    if _BASE.get(key) != value:
+                        merged[key] = value  # 本次改过的才盖上去
+                cfg = merged
+        except FileNotFoundError:
+            pass
+        except Exception as exc:
+            print("[CONFIG] merge skipped:", exc)
     try:
         CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
         temp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
