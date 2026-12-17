@@ -1,0 +1,9 @@
+{
+    "wake word": "你好极光",
+    "hotkey": "Ctrl+Alt+Space",
+    "provider": "ollama",
+    "model": "qwen3:8b",
+    "base url": "http://127.0.0.1:11434",
+    "api key": "",
+    "system": "你是 AuroraEcho，说话像人，简短、直接、有温度。"
+}
