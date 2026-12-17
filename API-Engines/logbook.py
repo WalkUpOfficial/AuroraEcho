@@ -39,8 +39,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]  # API-Engines -> 仓库根
 LOG_DIR = ROOT / "logs"
 CONFIG_PATH = ROOT / "config" / "startup" / "AuroraEcho.json"
-KEEP_DAYS = 7
-LINE_GAP = 0.02  # 每行之间停多少秒：0 就是一口气刷完
+# ---------------- 可调常量：全部来自 config/params.json 的 logbook 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # 从别处启动也能找到 conf.py
+import conf as _conf
+_conf.apply(globals(), "logbook")
 
 # 日志语言：和界面语言共用一份语言包，规则在 i18n 里
 try:

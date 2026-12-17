@@ -52,115 +52,37 @@ from PyQt6.QtWidgets import (
 )
 
 # ---------------- 可调常量 ----------------
-CORE_R = 9.0  # 中心实心点半径
-RING_R = 21.0  # 外面那圈半透明的半径
-RING_WIDTH = 3.75  # 光环线宽
-GLOW_R = 45.0  # 最外层柔光半径，不想要就设 0
-DOT_BOX = 100  # 点阶段窗口的边长（要装得下柔光）
+# ---------------- 可调常量：全部来自 config/params.json 的 Settings 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(Path(__file__).resolve().parent))  # 从别处启动也能找到 conf.py
+import conf as _conf
+_conf.apply(globals(), "Settings")
 
-APPEAR_MS = 210  # 点弹出来
-HOLD_MS = 575  # 停留 0.575 秒
-RETRACT_MS = 255  # 收回
-EXPAND_MS = 600  # 扩张成全屏
 
-GREEN = QColor(74, 227, 138)  # 极光绿
-BG_TOP = QColor(18, 21, 26)  # 面板渐变：上
-BG_BOTTOM = QColor(9, 11, 14)  # 面板渐变：下
-CORNER = 26.0  # 扩张起点的圆角，结束时收到 0
 
 # ---------------- 条目列表 ----------------
-NAV_ITEMS = [
-    "启动",
-    "动画",
-    "AI 引擎",
-    "权限",
-    "高级操作",
-    "唤出",
-    "外观",
-    "关于",
-    "更新与传递优化",
-]
+# 左侧导航在 config/options.json 的 nav 里
+NAV_ITEMS = list(_conf.options("nav"))
 
-NAV_LEFT = 96  # 列表左边距
-NAV_WIDTH = 300  # 条目宽度
-NAV_ITEM_H = 46  # 单条高度
-NAV_ITEM_GAP = 6  # 条目间距
-NAV_SLIDE = 40  # 从左边滑进来的距离
-NAV_STAGGER_MS = 55  # 相邻两条的启动间隔
-NAV_DUR_MS = 420  # 单条滑入时长
 
-TEXT_FAMILY = "Microsoft YaHei UI"
-LOG_FAMILY = "Consolas"  # 日志用等宽字，时间戳才对得齐；中文自动回退到雅黑
 # 日志行：[21:22:41] [Load/ING] 正在加载模型（老日志带毫秒、带圆括号也认）
 NEW_LINE = re.compile(r"^\[(\d{2}:\d{2}:\d{2})(?:[:.]\d{3})?\]\s*\[([^\[\]]+)\]\s*(.*)$")
-TEXT_PT = 15  # 条目字号
-TEXT_COLOR = QColor(201, 211, 221)  # 普通条目
-TEXT_SELECTED = QColor(246, 250, 253)  # 选中条目
 
 # 选中的底色改成浅白，绿色只留在极光本身，不然整块看着发绿、发"僵尸"
-HL_BG = QColor(255, 255, 255, 22)  # 选中那块圆角底
-HL_BORDER = QColor(255, 255, 255, 34)  # 选中底色的描边
-HL_BAR = QColor(238, 247, 252, 210)  # 左侧指示条
-HL_MOVE_MS = 500  # 选中框滑过去用整段切页的时间，和页面同一个节奏
 
 # 左上角标题
-TITLE_TEXT = "Aurora Echo"
-TITLE_FAMILIES = ("Bahnschrift SemiBold", "Bahnschrift", "Cascadia Mono", "Consolas")
-TITLE_PT = 21
-TITLE_SPACING = 3.2  # 字距，机械感主要靠这个
-TITLE_TOP = 92
-TITLE_HEIGHT = 34
-TITLE_GAP = 26  # 标题和下面第一条之间的间距
-TITLE_COLOR = QColor(232, 240, 246)
 
 # 右上角窗口按钮：只有最小化和关闭
-BTN_W = 34
-BTN_H = 27
-BTN_GAP = 8
-BTN_RADIUS = 9.0
-BTN_RIGHT = 26  # 离右边
-BTN_TOP = 18  # 离顶部
-BTN_COLOR = QColor(228, 236, 242)
-BTN_FADE_MS = 320  # 淡入时长
-BTN_FADE_DELAY = 380  # 条目开始滑入之后等多久再淡出来
 
-CLOSE_FADE_MS = 320  # 关窗前整窗淡出
-MINIMIZE_FADE_MS = 280  # 最小化前整窗淡出
 
 # ---------------- 启动页 ----------------
 PAGE_X = NAV_LEFT + NAV_WIDTH + 24  # 内容区左边界（窗口坐标）
-PAGE_PAD = 66  # 内容区内部左边距
-PAGE_TITLE_PT = 18
 ROW_TOP = TITLE_TOP + 64  # 第一行的 y
-ROW_H = 66  # 带说明文字的行高
-ROW_COMPACT_H = 56  # 只有标题的行高（条目多的时候用紧凑排布）
-ROW_LABEL_PT = 13
-ROW_DESC_PT = 9
-CONTENT_W = 620  # 每行内容宽度：文字算到开关右边
-PAGE_FADE_MS = 320  # 内容淡入
-PAGE_FADE_OUT_MS = 220  # 内容切走时淡出
-PAGE_FADE_DELAY = 240  # 条目开始滑入之后等多久内容再淡出来
-PAGE_RISE = 18.0  # 进场起点：只飘这么高——位移越小，一格一格的台阶越看不出来
-PAGE_DEPTH = 1.0  # 不再缩放：每帧改字号会让整页文字重新描一遍，卡就卡在这儿
-PAGE_IN_MS = 350  # 进场：接着旧页的余温起来，一共 0.5 秒收完
-PAGE_OUT_X = 36.0  # 切走时往右让开的距离，短时长里 36px 已经够读出来
-PAGE_OUT_MS = 200  # 让开：0.2 秒化掉旧页，别和新页叠成重影
-PAGE_ENTER_GAP = 150  # 旧页剩一成多时新页就起，整体 0.5 秒
-PAGE_TICK_MS = 8  # 切页动画的帧间隔：125Hz 看着一样顺，但每秒少画三分之一
 # 整段切页 = PAGE_ENTER_GAP + PAGE_IN_MS = 0.5 秒，两头交叠 50ms，不叠字
 
-ROW_LABEL_COLOR = QColor(222, 232, 240)
-ROW_DESC_COLOR = QColor(126, 139, 153)
 
 # 开关
-TOGGLE_W = 48
-TOGGLE_H = 28
-TOGGLE_KNOB = 22
-TOGGLE_PAD = 3
-TOGGLE_MS = 180  # 拨动时长
-TRACK_OFF = QColor(255, 255, 255, 26)
-TRACK_ON = QColor(74, 227, 138, 235)
-KNOB_COLOR = QColor(248, 250, 252)
 
 # ---------------- 配置 ----------------
 CONFIG_PATH = (
@@ -168,80 +90,9 @@ CONFIG_PATH = (
 )
 # 唤醒词单独一个文件，听写那边（listen.py）就认这个路径
 WAKE_FILE = Path(__file__).resolve().with_name("config") / "ListenKeyWords.json"
-WAKE_DEFAULT = "你好极光"
 
-DEFAULT_CONFIG = {
-    "start with Settings": True,  # 加载完自动打开设置
-    "start with window": True,  # 启动时显示主窗口
-    "loading label": "正在加载...",
-    "loaded label": "加载完成",
-    "start animation": True,  # 开场动效
-    "warm up ai": True,  # 启动时预热模型
-    "auto start": False,  # 开机自启
-    "stay in tray": True,  # 加载完常驻后台
-    # ---- 动画页 ----
-    "animation": True,  # 总开关
-    "animate input": True,  # 主窗口底下那个打字框滑出来
-    "auto hide after answer": True,  # 答完自动收起主窗口
-    "animate startup window": True,
-    "animate progress bar": True,
-    "animate window fade": True,
-    "animate options": True,
-    "animate tabs": True,
-    "animate page": True,
-    "animate wake": True,
-    "animate window open": True,
-    "animate connect": True,
-    "animate title": True,
-    "animate window close": True,
-    "animate minimize": True,
-    "animate buttons": True,
-    "animate toggles": True,
-    "animate text": True,
-    # ---- AI 引擎页 ----
-    "ai provider": "Ollama（离线）",  # 当前用哪家
-    "token limit": "8192",  # 单次最多吐多少 token（云端）
-    "quota popup": True,  # 额度不够时弹窗
-    "auto speak": True,  # 自动朗读回答
-    "context limit": "40960",  # 上下文窗口
-    "quota line": "85",  # 额度使用到这个百分比就提醒
-    "api url": "http://127.0.0.1:11434",  # 接口地址（Ollama 也用它）
-    "api key": "",  # 云端密钥
-    "word limit": "2000",  # 本地模型的字数上限
-    "model": "qwen3:8b",  # 本地要用的模型
-    "thinking level": "普通",  # 推理深度：极低 / 低 / 普通 / 高 / 极高 / 情感
-    "timeout": "60",  # 等回答最多等多少秒
-    # ---- 权限页：键名必须和 API-Engines/tools 里各工具的 PERM 对上 ----
-    "tools enabled": True,  # 工具总开关
-    "perm read file": True,  # 文件读取
-    "perm web page": True,  # 联网看网页
-    "perm web search": True,  # 联网搜索
-    "perm clipboard": True,  # 剪贴板
-    "perm write file": False,  # 操控本地文件（会改用户的文件，默认关）
-    "perm system": False,  # 操控系统（等于把机器交出去，默认关）
-    # ---- 高级操作页 ----
-    "surface control": False,  # 表面化操控
-    "custom tts": False,  # 自行设置 TTS 语音
-    "lock screen": False,  # 锁屏界面也能调用
-    "debug log": False,  # 调试日志：开了才把每行输出写进 logs/
-    "tts engine": "系统自带",  # 朗读引擎：系统自带 / Edge TTS / 关闭
-    "tts voice": "",  # 音色：Edge 存音色 id，系统存本机语音名，空就是默认
-    "hotkey": "",  # 全局快捷键，例如 Ctrl+Alt+Space
-    "params": {},  # 高级页里改过的常量（覆盖源码默认值，只影响运行期）
-    # ---- 唤出页 ----
-    "wake word": WAKE_DEFAULT,  # 自定义唤醒词，和 ListenKeyWords.json 同步
-    "wake key": "",  # 手动唤出的快捷键，留空就是不绑
-    "wake popup": True,  # 唤出时弹出窗口
-    "wake sound": True,  # 播放音效总开关
-    "wake chime": True,  # 唤醒瞬间响一声
-    "wake icon": True,  # 接完指令后还留个图标
-    # ---- 外观页 ----
-    "theme": "默认",  # 默认 / 桃花 / 波浪 / 自定义 MP4
-    "theme video": "",  # 自定义 MP4 的路径
-    # ---- 语言：界面一套、日志一套（日志默认英文） ----
-    "language": "中文",  # 界面语言：中文 / English
-    "log language": "English",  # 日志语言：中文 / English
-}
+# 用户设置的默认值：整张表在 config/settings.defaults.json
+DEFAULT_CONFIG = _conf.defaults()
 
 # 启动页每一行：(配置键, 名称, 说明)
 STARTUP_ITEMS = (
@@ -295,7 +146,6 @@ ADV_ITEMS = (
     ("lock screen", "支持在锁屏界面调用", "锁屏时也能唤起 AuroraEcho 回答问题"),
     ("debug log", "调试日志", "把每一行运行输出带时间戳写进 logs/；排查完请关掉，平时只打在控制台"),
 )
-ADV_ROW_H = 66  # 开关行每行高度
 
 # 高级页下半截：日志语言 + 朗读引擎 / 音色，三个下拉，跟上面的开关同一套行距
 LOG_ITEMS = (
@@ -307,10 +157,6 @@ TTS_ITEMS = (
 )
 # 三行下拉按这个顺序从上往下排：先语言，再嗓子
 CHOICE_ITEMS = LOG_ITEMS + TTS_ITEMS
-TTS_ROW_H = 62
-HOTKEY_W = 190  # 快捷键控件宽度
-HOTKEY_H = 30
-PARAM_ROW_H = 26  # 常量清单单行高度
 
 # 唤出页：五条配置 + 顶上那块方案说明
 WAKE_ITEMS = (
@@ -319,26 +165,11 @@ WAKE_ITEMS = (
     ("wake chime", "唤醒时提示音", "听到唤醒词的那一刻响一下，确认它听见了"),
     ("wake icon", "接受指令之后显示图标", "答完不立刻消失，留个小图标等你下一句"),
 )
-WAKE_ROW_H = 62
-WAKE_WORD_W = 220  # 唤醒词输入框：词都短，不用占满 260
-WAKE_CARD_H = 152  # 顶上那块方案说明的高度
 
 # 外观页：四张主题卡片，每张左边画一个小样，右边名字 + 一句说明
-THEMES = (
-    ("默认", "跟这个设置窗同一块底色，中间一颗实心绿核，外面一圈圆润的瓣"),
-    ("桃花", "粉白核，外圈是张开的花瓣，落花一直慢慢往下飘"),
-    ("波浪", "一圈一圈的水波，声音越大浪越高"),
-    ("自定义 MP4", "你自己的视频铺在核后面，圆核浮在上面"),
-)
-THEME_CARD_H = 84  # 单张卡片高度
-THEME_GAP = 12  # 卡片间距
-THEME_PREVIEW = 56  # 卡片里那个小样的边长
-THEME_PATH_TOP_GAP = 18  # 卡片区到"视频文件"那行的距离
-THEME_PATH_H = 34
-LANG_ROW_H = 62  # 外观页顶上"界面语言"那行的高度
+# 主题清单在 config/options.json 的 themes 里
+THEMES = tuple((a, b) for a, b in _conf.options("themes"))
 
-RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-RUN_NAME = "AuroraEcho"
 
 _BASE = None  # 打开设置窗时读到的那份配置，保存时拿它判断"哪些键真的被改过"
 
@@ -482,8 +313,6 @@ def set_auto_start(enabled):
 
 
 # ---------------- 动画驱动 ----------------
-ANIM_HZ = 180  # 目标刷新率：Qt 自带动画定时器只有 ~60Hz，曲线会被切成台阶
-ANIM_TICK_MS = 5  # 定时器间隔（毫秒）；真正的进度按经过的真实时间算，所以不受抖动影响
 
 
 class Motion(QObject):
@@ -1170,32 +999,13 @@ class SettingsPage(BasePage):
 
 
 # ---------------- AI 引擎页 ----------------
-ENGINE_PROVIDERS = (
-    "Ollama（离线）",
-    "OpenAI",
-    "Claude",
-    "Qwen",
-    "Kimi",
-    "DeepSeek",
-    "豆包",
-    "自定义",
-)
-ENGINE_ROW_H = 58  # 每行高度
+# AI 引擎清单在 config/options.json 的 providers 里
+ENGINE_PROVIDERS = tuple(_conf.options("providers"))
 
 # 推理深度六档：存的是短名，下拉里给人看的是带解释的长句
-THINK_LEVELS = ("极低", "低", "普通", "高", "极高", "情感")
-THINK_LABELS = (
-    "极低 · 不思考，直接给答案",
-    "低 · 略想一下就说，追求快",
-    "普通 · 不加任何提示",
-    "高 · 先理性分析再开口",
-    "极高 · 推理 + 自查，不许跳步",
-    "情感 · 有人味，先共情再说话",
-)
-FIELD_W = 260  # 输入框宽度
-CHOICE_W = 240  # 选择器宽度
-SHOP_ROW_H = 44  # 货架单行高度
-SHOP_HEAD_GAP = 34  # "模型商店"标题到第一行的距离
+# 推理深度六档：档位和说明都在 config/options.json
+THINK_LEVELS = tuple(_conf.options("think_levels"))
+THINK_LABELS = tuple(_conf.options("think_labels"))
 ENGINE_ROOT = Path(__file__).resolve().parent  # 仓库根
 ENGINES_DIR = ENGINE_ROOT / "API-Engines"
 
@@ -2236,31 +2046,15 @@ class ParamList(QWidget):
             painter.drawRoundedRect(QRectF(track.x(), thumb_y, 3, thumb_h), 1.5, 1.5)
 
 
-def read_constants(paths):
-    """把两个文件顶层的全大写常量抠出来，给高级页当可调参数表。
+def read_constants():
+    """高级操作页那张常量表：直接读 config/params.json，节名当来源显示。
 
-    只用 ast 读字面量，不 import、不执行，所以文件里有什么都不怕。
+    代码里不再留任何默认值，改哪个常量都是改 config 下的那份 JSON。
     """
-    print("[CONFIG] 读源码里的常量")
-    out, seen = [], set()
-    for path in paths:
-        try:
-            tree = ast.parse(Path(path).read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        for node in tree.body:
-            if not isinstance(node, ast.Assign) or len(node.targets) != 1:
-                continue
-            target = node.targets[0]
-            if not isinstance(target, ast.Name):
-                continue
-            name = target.id
-            if not name.isupper() or name.startswith("_") or name in seen:
-                continue
-            try:
-                value = ast.literal_eval(node.value)
-            except Exception:
-                continue
+    print("[Config/ING] reading constants from config/params.json")
+    out = []
+    for section, table in _conf.all_params().items():
+        for name, value in table.items():
             if isinstance(value, bool):
                 text = "true" if value else "false"
             elif isinstance(value, (int, float)):
@@ -2268,9 +2062,9 @@ def read_constants(paths):
             elif isinstance(value, str):
                 text = value
             else:
-                continue
-            seen.add(name)
-            out.append((name, text, Path(path).name))
+                continue  # 列表、字典这类结构不进这张表
+            out.append((name, text, section))
+    print(f"[Config/ED] listed {len(out)} constants from config")
     return out
 
 
@@ -2304,10 +2098,7 @@ class AdvancedPage(BasePage):
 
         saved = cfg.get("params") or {}
         items = []
-        base = Path(__file__).resolve().parent
-        for name, text, source in read_constants(
-            [base / "AuroraEcho.py", base / "AuroraEcho-Settings.py"]
-        ):
+        for name, text, source in read_constants():
             items.append((name, str(saved.get(name, text)), source))
         self._params = ParamList(self, items, self._on_param)
         self._movers["params"] = (self._params, 0, 0, 0, 0)

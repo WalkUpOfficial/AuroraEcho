@@ -20,7 +20,12 @@ _spec = importlib.util.spec_from_file_location("ae_tools_registry", HERE / "tool
 registry = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(registry)
 
-MAX_TURNS = 10  # 问几轮；工具调完还不收口就放弃，免得死循环烧钱
+# ---------------- 可调常量：全部来自 config/params.json 的 agent-loop 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+import conf as _conf
+_conf.apply(globals(), "agent-loop")
 print(f"[AI] 工具循环就绪，最多 {MAX_TURNS} 轮")
 
 

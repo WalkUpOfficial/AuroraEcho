@@ -9,15 +9,12 @@ import urllib.request
 
 from bs4 import BeautifulSoup
 
-NAME = "web_search"
-TITLE = "联网搜索"
-PERM = "perm web search"
-DESC = "联网搜索关键词，返回若干条标题、链接和摘要。需要最新消息或不知道去哪个网站找时调用。"
-ARGS = {
-    "query": {"type": "string", "description": "搜索关键词"},
-    "count": {"type": "integer", "description": "要几条，默认 5，最多 10"},
-}
-REQUIRED = ["query"]
+# ---------------- 可调常量：全部来自 config/params.json 的 tool-web-search 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
+import conf as _conf
+_conf.apply(globals(), "tool-web-search")
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
 

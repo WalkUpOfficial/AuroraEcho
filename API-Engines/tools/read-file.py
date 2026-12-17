@@ -6,14 +6,12 @@ registry 扫一遍就能拼出给模型看的工具表，不用在别处再写�
 
 from pathlib import Path
 
-NAME = "read_file"
-TITLE = "文件读取"
-PERM = "perm read file"
-DESC = "读取本机文本文件的内容；传目录路径时列出里面的文件。"
-ARGS = {
-    "path": {"type": "string", "description": "绝对路径，例如 C:\\Users\\name\\a.py 或 D:\\code"},
-}
-REQUIRED = ["path"]
+# ---------------- 可调常量：全部来自 config/params.json 的 tool-read-file 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
+import conf as _conf
+_conf.apply(globals(), "tool-read-file")
 
 MAX_BYTES = 1024 * 1024 * 1024  # 超过 1 GB 直接不读，别把内存拉爆
 

@@ -24,8 +24,12 @@ PYTHONW = PYTHON.with_name("pythonw.exe")  # 有就用它，免得闪黑框
 EXE = str(PYTHONW if PYTHONW.exists() else PYTHON)
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-POLL = 0.25  # 每 0.25 秒翻一次 ai_out.txt
-OLLAMA_TIMEOUT = 180  # 本地模型第一次要装进显存，留够时间
+# ---------------- 可调常量：全部来自 config/params.json 的 ask 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # 从别处启动也能找到 conf.py
+import conf as _conf
+_conf.apply(globals(), "ask")
 
 
 def load_cfg():

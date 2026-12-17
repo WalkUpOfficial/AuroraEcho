@@ -20,11 +20,12 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-NAME = "Claude"
-BASE_URL = "https://api.anthropic.com"
-MODEL = "claude-3-5-haiku-latest"  # 便宜够用，想换在设置里填别的模型名
-VERSION = "2023-06-01"  # anthropic-version 头，写死就行
-MAX_TURNS = 4
+# ---------------- 可调常量：全部来自 config/params.json 的 claude 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+import conf as _conf
+_conf.apply(globals(), "claude")
 print(f"[AI] {NAME} 引擎就绪，默认模型 {MODEL}")
 
 _name = "ae_tools_registry_claude"

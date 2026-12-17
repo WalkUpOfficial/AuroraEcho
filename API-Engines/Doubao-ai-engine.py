@@ -9,9 +9,12 @@ import importlib.util
 import sys
 from pathlib import Path
 
-NAME = "豆包"
-BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
-MODEL = "doubao-seed-1-6"  # 火山方舟；模型名填自己的推理接入点 ID（ep- 开头）
+# ---------------- 可调常量：全部来自 config/params.json 的 doubao 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+import conf as _conf
+_conf.apply(globals(), "doubao")
 print(f"[AI] {NAME} 引擎就绪，默认模型 {MODEL}")
 
 _name = "ae_loop_doubao"

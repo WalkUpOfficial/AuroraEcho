@@ -7,18 +7,13 @@
 import subprocess
 import sys
 
-NAME = "run_command"
-TITLE = "操控系统"
-PERM = "perm system"
-DESC = "在本机执行一条命令并返回输出；也能列出正在运行的进程。用户明确要求时才调用。"
-ARGS = {
-    "command": {"type": "string", "description": "要执行的命令行，例如 dir 或 python --version"},
-    "timeout": {"type": "integer", "description": "最多等多少秒，默认 20"},
-}
-REQUIRED = ["command"]
+# ---------------- 可调常量：全部来自 config/params.json 的 tool-run-command 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
+import conf as _conf
+_conf.apply(globals(), "tool-run-command")
 
-TIMEOUT = 20
-OUT_LIMIT = 4000
 
 
 def run(command, timeout=TIMEOUT):

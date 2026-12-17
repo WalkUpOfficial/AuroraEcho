@@ -7,14 +7,12 @@ import urllib.request
 
 from bs4 import BeautifulSoup
 
-NAME = "fetch_url"
-TITLE = "联网看网页"
-PERM = "perm web page"
-DESC = "拉取指定网页的正文纯文本。用户给出链接，或需要查看某个网页的具体内容时调用。"
-ARGS = {
-    "url": {"type": "string", "description": "完整网址，必须以 http:// 或 https:// 开头"},
-}
-REQUIRED = ["url"]
+# ---------------- 可调常量：全部来自 config/params.json 的 tool-web-page 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
+import conf as _conf
+_conf.apply(globals(), "tool-web-page")
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
 

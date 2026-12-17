@@ -22,7 +22,12 @@ for p in (ROOT, ENGINES):
 
 import state as Temp  # noqa: E402  ← API-Engines/state.py，进度台
 
-HOST = "http://127.0.0.1:11434"
+# ---------------- 可调常量：全部来自 config/params.json 的 pull-model 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
+import conf as _conf
+_conf.apply(globals(), "pull-model")
 
 
 def _request(path, payload=None, timeout=10):

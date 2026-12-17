@@ -29,9 +29,12 @@ ROOT = Path(__file__).resolve().parents[1]  # API-Engines -> 仓库根
 LANG_DIR = ROOT / "assets" / "languages"
 CONFIG_PATH = ROOT / "config" / "startup" / "AuroraEcho.json"
 
-UI_LANGUAGES = ("中文", "English")
-DEFAULT_LANGUAGE = "中文"
-DEFAULT_LOG_LANGUAGE = "English"
+# ---------------- 可调常量：全部来自 config/params.json 的 i18n 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+import conf as _conf
+_conf.apply(globals(), "i18n")
 
 _FILES = {"中文": "zh.json", "English": "en.json"}
 

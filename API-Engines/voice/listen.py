@@ -33,22 +33,18 @@ MODEL_FILE = MODEL_DIR / "model.int8.onnx"
 TOKENS_FILE = MODEL_DIR / "tokens.txt"
 KEY_FILE = ROOT / "config" / "ListenKeyWords.json"
 
-RATE = 16000  # SenseVoice 只吃 16k
-BLOCK = 3200  # 每次读 0.2 秒
-THREADS = 2  # 两个线程够用，再多也压不满 CPU，还抢麦克风那块时间
+# ---------------- 可调常量：全部来自 config/params.json 的 listen 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
+import conf as _conf
+_conf.apply(globals(), "listen")
 
-SILENCE_BLOCKS = 5  # 连续 5 块（1 秒）安静就认为这句说完了
-MIN_SPEECH_BLOCKS = 2  # 有声部分至少 0.4 秒，太短的咔哒声不当一句话
-MAX_BLOCKS = 75  # 单句最多 15 秒，再长就切断，免得占着内存
-PREROLL_BLOCKS = 2  # 多留 0.4 秒"开口前"，不然第一个字常被切掉
-MIN_RMS = 40  # 音量条底噪门槛
 
 # ---------------- 模型自解压 ----------------
 # 原始 onnx 有 228 MB，GitHub 单文件上限 100 MB，推不上去，所以仓库里放的是
 # model.int8.onnx.xz.001 / .002 两卷：xz 压到 146 MB，再切成 73 MB 一卷。
 # 第一次跑在这里拼回去解压，只解一次；之后直接命中本地文件，不花时间。
-MODEL_BYTES = 239233841  # 解压后应有的大小，用来确认没解坏
-PARTS_GLOB = "model.int8.onnx.xz.*"
 
 # 同一进程里，加载线程和耳朵线程都会来要模型；串起来做，保证只解一次。
 # 以前临时文件名只带 pid，两条线程撞在同一个 .part 上：一个先换了名，

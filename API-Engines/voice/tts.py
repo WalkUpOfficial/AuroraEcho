@@ -21,16 +21,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]  # API-Engines/voice -> 仓库根
 
-ENGINES = ("系统自带", "Edge TTS", "关闭")
-DEFAULT_ENGINE = "系统自带"
+# ---------------- 可调常量：全部来自 config/ 下 ----------------
+import sys as _sys
+
+_sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # 从别处启动也能找到 conf.py
+import conf as _conf
+
+_conf.apply(globals(), "tts")
+# 朗读引擎清单在 config/options.json 的 tts_engines 里
+ENGINES = tuple(_conf.options("tts_engines"))
 
 # Edge 的在线音色：第一档是少女音，最接近"曼波"那种奶声
-EDGE_VOICES = (
-    ("晓伊 · 少女音（最像曼波那一档）", "zh-CN-XiaoyiNeural"),
-    ("晓晓 · 温柔亲和", "zh-CN-XiaoxiaoNeural"),
-    ("云希 · 青年男声", "zh-CN-YunxiNeural"),
-    ("云扬 · 少年感", "zh-CN-YunyangNeural"),
-)
 DEFAULT_EDGE_VOICE = EDGE_VOICES[0][1]
 
 _NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW：pythonw 下别再弹黑框

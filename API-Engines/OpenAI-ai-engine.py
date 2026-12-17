@@ -9,9 +9,12 @@ import importlib.util
 import sys
 from pathlib import Path
 
-NAME = "OpenAI"
-BASE_URL = "https://api.openai.com/v1"
-MODEL = "gpt-4o-mini"  # 便宜、够用，想换在设置里填别的模型名
+# ---------------- 可调常量：全部来自 config/params.json 的 openai 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+import conf as _conf
+_conf.apply(globals(), "openai")
 print(f"[AI] {NAME} 引擎就绪，默认模型 {MODEL}")
 
 _name = "ae_loop_openai"

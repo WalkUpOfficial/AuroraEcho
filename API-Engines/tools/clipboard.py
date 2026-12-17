@@ -7,15 +7,12 @@
 import ctypes
 import time
 
-NAME = "clipboard"
-TITLE = "剪贴板"
-PERM = "perm clipboard"
-DESC = "读取当前剪贴板里的文字，或把一段文字放进剪贴板。"
-ARGS = {
-    "action": {"type": "string", "enum": ["read", "write"], "description": "read 读 / write 写"},
-    "text": {"type": "string", "description": "write 时要放进去的文字"},
-}
-REQUIRED = ["action"]
+# ---------------- 可调常量：全部来自 config/params.json 的 tool-clipboard 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
+import conf as _conf
+_conf.apply(globals(), "tool-clipboard")
 
 CF_UNICODETEXT = 13
 user32 = ctypes.windll.user32

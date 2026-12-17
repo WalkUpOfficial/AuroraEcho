@@ -7,21 +7,12 @@
 import shutil
 from pathlib import Path
 
-NAME = "write_file"
-TITLE = "操控本地文件"
-PERM = "perm write file"
-DESC = "新建或改写本机文件、建目录、复制、移动、删除。用户点名要动某个文件时才能调用。"
-ARGS = {
-    "action": {
-        "type": "string",
-        "enum": ["write", "append", "mkdir", "copy", "move", "delete"],
-        "description": "write 覆盖写 / append 追加 / mkdir 建目录 / copy 复制 / move 移动 / delete 删除",
-    },
-    "path": {"type": "string", "description": "目标路径（绝对路径）"},
-    "content": {"type": "string", "description": "write、append 时写进去的文本"},
-    "target": {"type": "string", "description": "copy、move 时的目的地路径"},
-}
-REQUIRED = ["action", "path"]
+# ---------------- 可调常量：全部来自 config/params.json 的 tool-write-file 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
+import conf as _conf
+_conf.apply(globals(), "tool-write-file")
 
 
 def run(action, path, content="", target=""):

@@ -9,9 +9,12 @@ import importlib.util
 import sys
 from pathlib import Path
 
-NAME = "DeepSeek"
-BASE_URL = "https://api.deepseek.com/v1"
-MODEL = "deepseek-chat"  # 便宜好用，写代码也稳
+# ---------------- 可调常量：全部来自 config/params.json 的 deepseek 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+import conf as _conf
+_conf.apply(globals(), "deepseek")
 print(f"[AI] {NAME} 引擎就绪，默认模型 {MODEL}")
 
 _name = "ae_loop_deepseek"

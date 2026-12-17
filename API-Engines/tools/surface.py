@@ -15,28 +15,12 @@ import os
 import subprocess
 import sys
 
-NAME = "surface"
-TITLE = "表面化操控"
-PERM = "surface control"
-DESC = (
-    "直接操作这台电脑：按键、组合键、点击鼠标、移动鼠标、滚轮、调音量、静音、"
-    "锁屏、打开程序、打一段字。用户说“帮我按一下回车”“点那个按钮”“声音小一点”时用。"
-)
-ARGS = {
-    "action": {
-        "type": "string",
-        "enum": ["press", "click", "move", "scroll", "volume", "mute", "lock", "open", "type"],
-        "description": "press=按键；click=点击；move=移动鼠标；scroll=滚轮；volume=设音量；mute=静音；lock=锁屏；open=打开程序；type=打一段字",
-    },
-    "keys": {"type": "string", "description": "按键或组合键，用减号连：enter、esc、ctrl-v、alt-tab"},
-    "text": {"type": "string", "description": "action=type 时要打的字；action=open 时要打开的程序或路径"},
-    "x": {"type": "integer", "description": "屏幕横坐标，action=click/move 时用"},
-    "y": {"type": "integer", "description": "屏幕纵坐标，action=click/move 时用"},
-    "button": {"type": "string", "description": "left / right / middle，默认 left"},
-    "times": {"type": "integer", "description": "点几下或滚几格，默认 1"},
-    "value": {"type": "integer", "description": "action=volume 时的音量，0 到 100"},
-}
-REQUIRED = ["action"]
+# ---------------- 可调常量：全部来自 config/params.json 的 tool-surface 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
+import conf as _conf
+_conf.apply(globals(), "tool-surface")
 
 
 def _sys32():

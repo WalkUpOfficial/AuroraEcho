@@ -58,25 +58,14 @@ from PyQt6.QtWidgets import (
 )
 
 # ---------------- 可调常量 ----------------
-WINDOW_WIDTH = 800
-WINDOW_HEIGHT = 500
-CORNER = 20
-LOADING_OPACITY = 0.5  # 加载阶段半透明，能透出桌面，一眼看出"还在准备"
-REST_OPACITY = 1.0  # 加载完成 / 从托盘唤回后的正常不透明度
-FADE_IN_MS = 420  # 窗口第一次出现在屏幕上：0 → 1 淡上来
+# ---------------- 可调常量：全部来自 config/params.json 的 AuroraEcho 节 ----------------
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(Path(__file__).resolve().parent))  # 从别处启动也能找到 conf.py
+import conf as _conf
+_conf.apply(globals(), "AuroraEcho")
 # 出场时从 96% 长到 100%，像 Windows 开窗那一下；只在这一段里缩放，之后不再动
-ENTRANCE_SCALE = 0.96
-START_HOLD_MS = 1000  # 淡满之后先停一秒，让人看清这是什么，再压到 0.5
-FADE_MS = 600  # 开场收尾：1.0 → 0.5，唤回时 0 → 1.0 也用这个时长
-FADE_OUT_MS = 320  # 藏进托盘前淡出：→ 0
-HIDE_DELAY_MS = 500  # 加载完成后停多久开始淡出，改成 0 就是立刻收
-ANSWER_BASE_MS = 2400  # 答完至少留这么久再收窗口，够看清第一行
-ANSWER_PER_CHAR_MS = 45  # 回答每多一个字多留一点，长的多给时间
-ANSWER_MAX_MS = 12000  # 再长也不超过这个，别一直杵在屏幕上
-INPUT_H = 38  # 窗口底下那个打字框的高度（动画条目"输入框渐变动画"就是它）
 
-MODEL = "qwen3:8b"  # 和 API-Engines/Ollama-ai-engine.py 用同一个模型
-WARM_PROMPT = "你好！请说中文！"
 
 # 启动配置：跟着脚本走，不管从哪个目录启动都能找到
 APP_DIR = Path(__file__).resolve().parent
@@ -117,35 +106,8 @@ def play_sound(filename, volume="65%"):
     except Exception as exc:
         print("[音效] 播放失败：", exc)
 
-DEFAULT_CONFIG = {
-    "start with Settings": True,  # 加载完自动打开设置窗口
-    "start with window": True,  # 启动时把主窗口显示出来
-    "loading label": "正在加载...",
-    "loaded label": "加载完成",
-    "start animation": True,  # 开场动效
-    "warm up ai": True,  # 启动时预热模型
-    "auto start": False,  # 开机自启（由设置窗口写注册表）
-    "stay in tray": True,  # 加载完藏进托盘常驻
-    "animation": True,  # 动画总开关（设置窗口里那个）
-    "animate input": True,  # 窗口底下那个打字框滑出来的动画
-    "auto hide after answer": True,  # 答完自动收起窗口（鼠标停着/正在打字就先不收）
-    # 外观：主题那页选的是哪一套
-    "theme": "默认",
-    "theme video": "",
-    # 唤出：有没有声音、叫醒时响不响
-    "wake sound": True,
-    "wake chime": True,
-    "wake popup": True,
-    # 朗读：回答出来就念（引擎和音色在高级操作里选，这里只记开关）
-    "auto speak": True,
-    "custom tts": False,
-    "tts engine": "系统自带",
-    "tts voice": "",
-    "ai provider": "Ollama（离线）",
-    # 语言：界面一套、日志一套（日志默认英文，排查时句子短、扫得快）
-    "language": "中文",
-    "log language": "English",
-}
+# 用户设置的默认值：整张表在 config/settings.defaults.json，代码里不再抄一份
+DEFAULT_CONFIG = _conf.defaults()
 
 
 def load_config():
@@ -188,26 +150,11 @@ def load_config():
             cfg[key] = str(value)
     return cfg
 
-COLOR_TEXT = "#E6EEFF"
-COLOR_DIM = "#8FA0BC"
-COLOR_READY = "#7CF7D0"
-COLOR_WARN = "#F0B36B"
-STATUS_PT = 13  # "正在加载"的字号
 
 # ---------------- 外观那个圆 ----------------
-ORB_TICK_MS = 10  # 10ms 一帧，蠕动才跟得上声音
-ORB_BLADES = 14  # 默认主题外面那圈瓣的数量
-ORB_CORE = 0.26  # 实心核半径 = R × 这个
-ORB_HALO = 1.16  # 外层柔光半径 = R × 这个
-ORB_LEVEL_TAU = 0.16  # 音量平滑用的时间常数（秒），越小越灵敏也越抖
-GREEN_CORE = QColor(74, 227, 138)
-PEACH_CORE = QColor(255, 216, 227)
-WAVE_CORE = QColor(150, 233, 255)
 
 
 # ---------------- 动画驱动 ----------------
-ANIM_HZ = 240  # 目标刷新率：Qt 自带动画定时器只有 ~60Hz，曲线会被切成台阶
-ANIM_TICK_MS = 5  # 定时器间隔（毫秒）；真正的进度按经过的真实时间算，所以不受抖动影响
 
 # 高级页里改过的常量在这里覆盖回来（只影响运行期，源码不动）
 try:
