@@ -37,7 +37,7 @@ pip install PyQt6 numpy sounddevice sherpa-onnx
 - 引擎（`ollama` / `api`）+ 模型名
 - 接口地址 + API Key（走云端才填）
 - 快捷键 + 唤醒词
-- **开机自启**：勾上就写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，用 `pythonw.exe` 拉起，开机不闪黑框
+- **开机自启**：勾上就写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`。写进去的是**当前真实运行路径**——开发时用现在的解释器 + `sys.argv[0]` 拿到的本文件路径，打包后用 `sys.executable`（exe 自己），不硬编码 `pythonw.exe`，所以 PyInstaller 打包不会报错
 - **启动时不显示窗口**：只蹲托盘，等唤醒
 
 改完点「保存」当场生效——快捷键立刻重绑、唤醒词立刻换、自启立刻改注册表，不用重启。设置窗右上角 ✕ 是退出程序，问答条的 ✕ 只是收起。

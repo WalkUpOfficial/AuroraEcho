@@ -122,10 +122,17 @@ def save(cfg):
 
 # ---------------------------------------------------------------- 开机自启
 def startup_command():
-    """用 pythonw 启动，免得黑框一闪。"""
-    exe = Path(sys.executable)
-    quiet = exe.with_name("pythonw.exe")
-    return f'"{(quiet if quiet.exists() else exe)}" "{HERE / "AuroraEcho.py"}"'
+    """照着现在这个跑法原样再来一遍，不去找别的解释器。
+
+    开发时：sys.argv[0] 拿本文件路径，配现在这个 python，一起写进注册表；
+    打包后（sys.frozen）：本体就是 sys.executable，直接起它自己。
+    这样两边的路径都是运行时的真路径，PyInstaller 打包也不会报错。
+    """
+    runner = Path(sys.executable).resolve()
+    if getattr(sys, "frozen", False):
+        return f'"{runner}"'
+    script = Path(sys.argv[0]).resolve() if sys.argv and sys.argv[0] else HERE / "AuroraEcho.py"
+    return f'"{runner}" "{script}"'
 
 
 def set_autostart(on):
