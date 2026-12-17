@@ -1,13 +1,15 @@
 """AuroraEcho Mini —— 只留 AI 的那一档。
 
-喊一声「你好极光」或者按快捷键，把话说出来，它答；就这些。
-没有开场动画、没有进度环、没有主题、没有工具、没有权限面板。
+喊一声「你好极光」或者按快捷键，把话说出来，它答；就这么一个窗口。
+没有动画、没有选项卡、没有主题、没有工具面板。窗口固定 800×600，不能拉大缩小。
 
-    python AuroraEcho.py          跑起来
-    python settings.py            只开设置窗
+    同一个窗口上下两截：上面是模型 / 快捷键 / 唤醒词，下面是问答。
+    改完点保存立刻生效，不用重启。
 
-依赖比标准版少得多：PyQt6、numpy、sounddevice、sherpa-onnx。
-语音模型优先用自己 assets/models 下那份，没有就借标准版那份。
+    python AuroraEcho.py
+
+依赖：PyQt6、numpy、sounddevice、sherpa-onnx。
+语音模型优先用自己 assets/models 下那份，没有就只读借用标准版那份。
 """
 
 import ctypes
@@ -15,7 +17,6 @@ import json
 import lzma
 import math
 import os
-import subprocess
 import sys
 import threading
 import time
@@ -23,15 +24,21 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from PyQt6.QtCore import QObject, QPoint, Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QAction, QColor, QGuiApplication, QIcon, QPainter, QPixmap
+from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal
+from PyQt6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
+    QComboBox,
     QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QKeySequenceEdit,
     QLabel,
     QLineEdit,
     QMenu,
+    QPushButton,
     QSystemTrayIcon,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
@@ -43,6 +50,9 @@ MODEL_BYTES = 239233841
 RATE, BLOCK, THREADS = 16000, 3200, 2
 SILENCE_BLOCKS, MIN_SPEECH, MAX_BLOCKS, PREROLL = 9, 3, 90, 10
 GATE, MIN_RMS = 0.34, 60
+
+ACCENT = "#4ae38a"  # 绿，一直这个色，不换
+BG, LINE, DIM, TEXT = "#14171a", "#2a3036", "#7f8b98", "#e6e9ec"
 
 DEFAULTS = {
     "wake word": "你好极光",
@@ -86,27 +96,6 @@ def model_dir():
     return None
 
 
-def ensure_model(folder):
-    """仓库里放的是 xz 分卷，第一次跑在这里拼回去；之后直接命中 onnx。"""
-    onnx = folder / "model.int8.onnx"
-    if onnx.exists() and onnx.stat().st_size == MODEL_BYTES:
-        return onnx
-    parts = sorted(folder.glob("model.int8.onnx.xz.*"))
-    if not parts:
-        raise FileNotFoundError(f"没有模型也没有分卷：{folder}")
-    log("Voice/ING", f"unpacking model from {len(parts)} parts")
-    temp = onnx.with_suffix(".onnx.part")
-    with lzma.open(_Chain(parts), "rb") as src, temp.open("wb") as out:
-        while True:
-            block = src.read(4 * 1024 * 1024)
-            if not block:
-                break
-            out.write(block)
-    os.replace(temp, onnx)
-    log("Voice/ED", f"model unpacked, {onnx.stat().st_size} bytes")
-    return onnx
-
-
 class _Chain:
     """把几卷分卷读成一个连续文件流。"""
 
@@ -133,6 +122,27 @@ class _Chain:
             self._fh.close()
 
 
+def ensure_model(folder):
+    """仓库里放的是 xz 分卷，第一次跑在这里拼回去；之后直接命中 onnx。"""
+    onnx = folder / "model.int8.onnx"
+    if onnx.exists() and onnx.stat().st_size == MODEL_BYTES:
+        return onnx
+    parts = sorted(folder.glob("model.int8.onnx.xz.*"))
+    if not parts:
+        raise FileNotFoundError(f"没有模型也没有分卷：{folder}")
+    log("Voice/ING", f"unpacking model from {len(parts)} parts")
+    temp = onnx.with_suffix(".onnx.part")
+    with lzma.open(_Chain(parts), "rb") as src, temp.open("wb") as out:
+        while True:
+            block = src.read(4 * 1024 * 1024)
+            if not block:
+                break
+            out.write(block)
+    os.replace(temp, onnx)
+    log("Voice/ED", f"model unpacked, {onnx.stat().st_size} bytes")
+    return onnx
+
+
 def normalize(text):
     return "".join(ch for ch in str(text) if ch not in " ,，。、！？!?" and not ch.isspace())
 
@@ -153,7 +163,6 @@ class Ear:
     def expect(self):
         """按了快捷键：下一句直接当问题。"""
         self._awake = True
-        self.on_state(f"在听（{self._key} 可以叫醒我）")
 
     def _run(self):
         log("Voice/ING", "loading voice model")
@@ -375,62 +384,150 @@ class Hotkey(QThread):
             ctypes.windll.user32.PostThreadMessageW(self._tid, WM_QUIT, 0, 0)
 
 
-# ---------------------------------------------------------------- 窗口
+# ---------------------------------------------------------------- 唯一的窗口
 class Window(QWidget):
-    """就一个框：上面一行状态，中间答案，下面输入。没有动画。"""
+    """固定 800×600，一页到底：上面填参数，下面问答。没有选项卡、没有动画。"""
+
+    submitted = pyqtSignal(str)
+    saved = pyqtSignal(dict)
 
     def __init__(self):
         super().__init__()
-        self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
+        cfg = load()
+        self.setWindowTitle("AuroraEcho Mini")
+        self.setFixedSize(800, 600)  # 窗口写死，拉不动
+        self.setStyleSheet(
+            f"QWidget{{background:{BG};color:{TEXT};font-family:'Microsoft YaHei';font-size:13px;}}"
+            f"QLabel{{color:{DIM};}}"
+            f"QLineEdit,QComboBox,QKeySequenceEdit,QTextBrowser{{background:#0e1114;border:1px solid {LINE};"
+            f"border-radius:8px;padding:7px 10px;color:{TEXT};}}"
+            f"QPushButton{{background:{ACCENT};border:0;border-radius:8px;padding:7px 20px;"
+            f"color:#08120c;font-weight:600;}}"
+            f"QPushButton#ghost{{background:#1b2026;color:{TEXT};font-weight:400;}}"
+            "QScrollBar:vertical{background:transparent;width:8px;}"
+            f"QScrollBar::handle:vertical{{background:{LINE};border-radius:4px;}}"
         )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.resize(620, 300)
-        self._drag = None
 
-        card = QFrame(self)
-        card.setObjectName("card")
-        card.setStyleSheet(
-            "#card{background:#14171a;border:1px solid #2a3036;border-radius:14px;}"
-            "QLabel{color:#e6e9ec;font-family:'Microsoft YaHei';}"
-            "QLineEdit{background:#0e1114;border:1px solid #2a3036;border-radius:9px;"
-            "color:#e6e9ec;padding:8px 12px;font-family:'Microsoft YaHei';}"
+        self.state = QLabel(f"等「{cfg['wake word']}」")
+        self.state.setStyleSheet(f"color:{DIM};font-size:12px;")
+
+        # ---- 上半截：模型 / 快捷键 / 唤醒词
+        self.provider = QComboBox()
+        self.provider.addItems(["ollama", "api"])
+        self.provider.setCurrentText(cfg["provider"])
+        self.model = QLineEdit(cfg["model"])
+        self.base = QLineEdit(cfg["base url"])
+        self.key = QLineEdit(cfg["api key"])
+        self.key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key.setPlaceholderText("走云端接口才要填")
+        self.hotkey = QKeySequenceEdit(QKeySequence(cfg["hotkey"]))
+        self.hotkey.setMaximumSequenceLength(1)
+        self.wake = QLineEdit(cfg["wake word"])
+
+        form = QGridLayout()
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(9)
+        rows = [
+            ("引擎", self.provider, "模型", self.model),
+            ("接口地址", self.base, "API Key", self.key),
+            ("快捷键", self.hotkey, "唤醒词", self.wake),
+        ]
+        for i, (l1, w1, l2, w2) in enumerate(rows):
+            form.addWidget(QLabel(l1), i * 2, 0)
+            form.addWidget(QLabel(l2), i * 2, 2)
+            form.addWidget(w1, i * 2 + 1, 0)
+            form.addWidget(w2, i * 2 + 1, 2)
+        form.setColumnStretch(0, 1)
+        form.setColumnStretch(2, 1)
+
+        self.save_btn = QPushButton("保存")
+        self.save_btn.clicked.connect(self.store)
+        self.hide_btn = QPushButton("藏进托盘")
+        self.hide_btn.setObjectName("ghost")
+        self.hide_btn.clicked.connect(self.hide)
+        rule = QFrame()
+        rule.setFrameShape(QFrame.Shape.HLine)
+        rule.setStyleSheet(f"color:{LINE};")
+
+        # ---- 下半截：答案 + 输入
+        self.answer = QTextBrowser()
+        self.answer.setStyleSheet(
+            f"QTextBrowser{{background:#0e1114;border:1px solid {LINE};border-radius:10px;"
+            f"padding:12px 14px;font-size:14px;}}"
         )
-        box = QVBoxLayout(self)
-        box.setContentsMargins(0, 0, 0, 0)
-        box.addWidget(card)
-        inner = QVBoxLayout(card)
-        inner.setContentsMargins(20, 16, 20, 16)
-
-        self.state = QLabel("等「你好极光」", card)
-        self.state.setStyleSheet("color:#7f8b98;font-size:12px;")
-        self.answer = QLabel("", card)
-        self.answer.setWordWrap(True)
-        self.answer.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        self.answer.setStyleSheet("font-size:15px;line-height:150%;")
-        self.answer.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.input = QLineEdit(card)
-        self.input.setPlaceholderText("直接打字问也行，回车发送")
+        self.answer.setOpenExternalLinks(True)
+        self.input = QLineEdit()
+        self.input.setPlaceholderText("打字问也行，回车发送")
         self.input.returnPressed.connect(self._on_send)
-        inner.addWidget(self.state)
-        inner.addWidget(self.answer, 1)
-        inner.addWidget(self.input)
+
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.save_btn)
+        bottom.addWidget(self.hide_btn)
+        bottom.addStretch(1)
+        bottom.addWidget(self.state)
+
+        box = QVBoxLayout(self)
+        box.setContentsMargins(26, 22, 26, 20)
+        box.setSpacing(12)
+        box.addLayout(form)
+        box.addLayout(bottom)
+        box.addWidget(rule)
+        box.addWidget(self.answer, 1)
+        box.addWidget(self.input)
 
         self._worker = None
 
-    # -- 拖动（没有标题栏，靠按住空白处拖）
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._drag = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+    # ---- 存取
+    def values(self):
+        cfg = load()
+        cfg["provider"] = self.provider.currentText()
+        cfg["model"] = self.model.text().strip()
+        cfg["base url"] = self.base.text().strip()
+        cfg["api key"] = self.key.text().strip()
+        cfg["hotkey"] = self.hotkey.keySequence().toString() or "Ctrl+Alt+Space"
+        cfg["wake word"] = self.wake.text().strip() or "你好极光"
+        return cfg
 
-    def mouseMoveEvent(self, event):
-        if self._drag and event.buttons() & Qt.MouseButton.LeftButton:
-            self.move(event.globalPosition().toPoint() - self._drag)
+    def store(self):
+        cfg = self.values()
+        save(cfg)
+        self.set_state(f"等「{cfg['wake word']}」")
+        self.note(f"已保存 · 模型 {cfg['model']} · 快捷键 {cfg['hotkey']}")
+        self.saved.emit(cfg)
 
-    def mouseReleaseEvent(self, event):
-        self._drag = None
+    def set_state(self, text):
+        self.state.setText(text)
+
+    def note(self, text):
+        self.answer.append(f"<span style='color:{DIM}'>{text}</span>")
+
+    def show_answer(self, question, text):
+        self.answer.append(f"<p style='color:{ACCENT};margin:10px 0 4px'>你：{question}</p>")
+        self.answer.append(f"<p style='margin:0 0 12px'>{text}</p>")
+        bar = self.answer.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    # ---- 问答
+    def _on_send(self):
+        text = self.input.text().strip()
+        if text:
+            self.input.clear()
+            self.submitted.emit(text)
+
+    def ask(self, question):
+        if self._worker and self._worker.isRunning():
+            self.note("上一句还没答完，稍等")
+            return
+        self.note("正在想…")
+        self.set_state("正在想")
+        log("Ask/ING", f"{question[:40]}")
+        self._worker = Worker(question, self)
+        self._worker.done.connect(lambda text, q=question: self._on_answer(q, text))
+        self._worker.start()
+
+    def _on_answer(self, question, text):
+        self.show_answer(question, text)
+        self.set_state(f"等「{load()['wake word']}」")
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
@@ -438,47 +535,16 @@ class Window(QWidget):
         else:
             super().keyPressEvent(event)
 
-    def popup(self, said=""):
-        self.show()
-        self.raise_()
-        self.activateWindow()
-        self.input.setFocus()
-        if said:
-            self.answer.setText(said)
-
-    def set_state(self, text):
-        self.state.setText(text)
-
-    def _on_send(self):
-        text = self.input.text().strip()
-        if text:
-            self.input.clear()
-            self.ask(text)
-
-    def ask(self, question):
-        if self._worker and self._worker.isRunning():
-            return
-        self.answer.setText("…")
-        self.set_state("正在想")
-        log("Ask/ING", f"{question[:40]}")
-        self._worker = Worker(question, self)
-        self._worker.done.connect(self._on_answer)
-        self._worker.start()
-
-    def _on_answer(self, text):
-        self.answer.setText(text)
-        self.set_state("等「你好极光」")
-
 
 def tray_icon():
-    """没有图标文件，就画一个绿点，省一个 png。"""
+    """没有图标文件，就画一个实心绿点，省一个 png。"""
     pix = QPixmap(64, 64)
     pix.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pix)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setBrush(QColor("#4ae38a"))
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+    painter.setBrush(QColor(ACCENT))
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.drawEllipse(10, 10, 44, 44)
+    painter.drawEllipse(6, 6, 52, 52)
     painter.end()
     return QIcon(pix)
 
@@ -488,21 +554,23 @@ class App(QObject):
         super().__init__()
         self.qapp = qapp
         self.window = Window()
-        self.window.move(_center(self.window))
-        self.ear = Ear(self._on_woke, self._on_heard, self._on_state)
+        self.window.submitted.connect(self.window.ask)
+        self.window.saved.connect(self.apply)
+        self.ear = Ear(self._on_woke, self._on_heard, self.window.set_state)
         self.hotkey = None
         self.tray = self._tray()
-        self.window.hide()
 
     def _tray(self):
         tray = QSystemTrayIcon(tray_icon(), self)
         menu = QMenu()
-        menu.addAction(QAction("说话", menu, triggered=lambda: self.window.popup()))
-        menu.addAction(QAction("设置", menu, triggered=self.open_settings))
+        menu.addAction(QAction("打开窗口", menu, triggered=self.show))
         menu.addSeparator()
         menu.addAction(QAction("退出", menu, triggered=self.quit))
         tray.setContextMenu(menu)
         tray.setToolTip("AuroraEcho Mini")
+        tray.activated.connect(
+            lambda why: self.show() if why == QSystemTrayIcon.ActivationReason.Trigger else None
+        )
         tray.show()
         return tray
 
@@ -511,6 +579,18 @@ class App(QObject):
         log("App/ING", f"AuroraEcho Mini up, model {cfg['model']}")
         self.ear.start()
         self.bind_hotkey(cfg["hotkey"])
+        self.show()
+
+    def show(self):
+        self.window.show()
+        self.window.raise_()
+        self.window.activateWindow()
+
+    def apply(self, cfg):
+        """保存后立刻生效：换快捷键、换唤醒词，都不用重启。"""
+        self.ear._key = cfg["wake word"]
+        self.bind_hotkey(cfg["hotkey"])
+        log("Config/ED", f"applied: model {cfg['model']}, hotkey {cfg['hotkey']}, wake {cfg['wake word']}")
 
     def bind_hotkey(self, spec):
         if self.hotkey:
@@ -521,31 +601,17 @@ class App(QObject):
 
     def _on_hotkey(self):
         log("Key/ED", "hotkey fired")
-        self.window.popup()
+        self.show()
         self.ear.expect()
+        self.window.note("听着，直接说问题")
 
     def _on_woke(self):
-        self.window.popup("我在听")
+        self.show()
+        self.window.set_state("我在听")
 
     def _on_heard(self, text):
-        self.window.popup()
+        self.show()
         self.window.ask(text)
-
-    def _on_state(self, text):
-        self.window.set_state(text)
-
-    def open_settings(self):
-        log("Settings/ING", "opening settings window")
-        subprocess.Popen([sys.executable, str(HERE / "settings.py")])
-        # 设置窗存完盘，这里隔两秒重读一次，改完模型/唤醒词不用重启
-        threading.Timer(2.5, self.reload).start()
-
-    def reload(self):
-        cfg = load()
-        self.ear._key = cfg["wake word"]
-        self.bind_hotkey(cfg["hotkey"])
-        self.window.set_state(f"等「{cfg['wake word']}」")
-        log("Config/ED", "settings reloaded")
 
     def quit(self):
         log("App/ING", "quitting")
@@ -553,14 +619,6 @@ class App(QObject):
         if self.hotkey:
             self.hotkey.stop()
         self.qapp.quit()
-
-
-def _center(widget):
-    screen = QGuiApplication.primaryScreen().availableGeometry()
-    return QPoint(
-        screen.center().x() - widget.width() // 2,
-        screen.center().y() - widget.height() // 2,
-    )
 
 
 def main():
