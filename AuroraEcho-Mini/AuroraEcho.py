@@ -1,10 +1,10 @@
-"""AuroraEcho Mini —— 只留 AI 的那一档。
+"""AuroraEcho Mini —— 只留 AI 的那一档，超小版。
 
-喊一声「你好极光」或者按快捷键，把话说出来，它答；就这么一个窗口。
-没有动画、没有选项卡、没有主题、没有工具面板。窗口固定 800×600，不能拉大缩小。
+喊一声「你好极光」或者按一下快捷键，弹出一个很小的小条，说句话，它答。
 
-    同一个窗口上下两截：上面是模型 / 快捷键 / 唤醒词，下面是问答。
-    改完点保存立刻生效，不用重启。
+没有启动画面、没有加载动画、没有任何窗口背景——两个窗口都是无边框透明底，
+只有控件自己那一点点底色。启动是静默的，要是不想第一步看见设置窗，
+在设置里勾上「启动时不显示窗口」，它就安静蹲在托盘里等唤醒。
 
     python AuroraEcho.py
 
@@ -28,8 +28,8 @@ from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
-    QFrame,
     QGridLayout,
     QHBoxLayout,
     QKeySequenceEdit,
@@ -38,7 +38,6 @@ from PyQt6.QtWidgets import (
     QMenu,
     QPushButton,
     QSystemTrayIcon,
-    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
@@ -51,8 +50,38 @@ RATE, BLOCK, THREADS = 16000, 3200, 2
 SILENCE_BLOCKS, MIN_SPEECH, MAX_BLOCKS, PREROLL = 9, 3, 90, 10
 GATE, MIN_RMS = 0.34, 60
 
-ACCENT = "#4ae38a"  # 绿，一直这个色，不换
-BG, LINE, DIM, TEXT = "#14171a", "#2a3036", "#7f8b98", "#e6e9ec"
+ACCENT = "#4ae38a"  # 绿，一直这个色
+TEXT, DIM = "#e6e9ec", "#8f9aa6"
+FILL, EDGE = "rgba(12,15,18,205)", "rgba(110,170,140,120)"
+
+STYLE = f"""
+* {{ color: {TEXT}; font-family: 'Microsoft YaHei'; font-size: 13px; }}
+QWidget {{ background: transparent; }}
+QLineEdit, QComboBox, QKeySequenceEdit {{
+    background: {FILL}; border: 1px solid {EDGE}; border-radius: 7px;
+    padding: 6px 9px; selection-background-color: {ACCENT}; selection-color: #08120c;
+}}
+QLineEdit:focus, QComboBox:focus, QKeySequenceEdit:focus {{ border-color: {ACCENT}; }}
+QLineEdit::placeholder {{ color: #6f7a86; }}
+QComboBox QAbstractItemView {{
+    background: #14171a; border: 1px solid {EDGE}; selection-background-color: #1f2a24;
+}}
+QPushButton {{
+    background: {ACCENT}; border: 0; border-radius: 7px; padding: 6px 16px;
+    color: #08120c; font-weight: 600;
+}}
+QPushButton#ghost {{ background: {FILL}; color: {TEXT}; font-weight: 400; border: 1px solid {EDGE}; }}
+QPushButton#close {{ background: transparent; border: 0; color: {DIM}; font-size: 15px; padding: 0 6px; }}
+QPushButton#close:hover {{ color: #ff6b6b; }}
+QLabel {{ background: transparent; }}
+QLabel#dim {{ color: {DIM}; font-size: 12px; }}
+QCheckBox {{ background: transparent; padding: 2px 0; }}
+QCheckBox::indicator {{
+    width: 15px; height: 15px; border-radius: 4px;
+    border: 1px solid {EDGE}; background: {FILL};
+}}
+QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
+"""
 
 DEFAULTS = {
     "wake word": "你好极光",
@@ -62,7 +91,12 @@ DEFAULTS = {
     "base url": "http://127.0.0.1:11434",
     "api key": "",
     "system": "你是 AuroraEcho，说话像人，简短、直接、有温度。",
+    "autostart": False,
+    "start hidden": False,
 }
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+APP_KEY = "AuroraEchoMini"
 
 
 def log(tag, text):
@@ -84,6 +118,36 @@ def save(cfg):
     CONFIG.parent.mkdir(parents=True, exist_ok=True)
     CONFIG.write_text(json.dumps(cfg, ensure_ascii=False, indent=4), encoding="utf-8")
     log("Config/ED", f"saved to {CONFIG}")
+
+
+# ---------------------------------------------------------------- 开机自启
+def startup_command():
+    """用 pythonw 启动，免得黑框一闪。"""
+    exe = Path(sys.executable)
+    quiet = exe.with_name("pythonw.exe")
+    return f'"{(quiet if quiet.exists() else exe)}" "{HERE / "AuroraEcho.py"}"'
+
+
+def set_autostart(on):
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_ALL_ACCESS) as key:
+            if on:
+                winreg.SetValueEx(key, APP_KEY, 0, winreg.REG_SZ, startup_command())
+                log("Auto/ED", f"autostart on: {startup_command()}")
+            else:
+                try:
+                    winreg.DeleteValue(key, APP_KEY)
+                    log("Auto/ED", "autostart off")
+                except FileNotFoundError:
+                    log("Auto/ED", "autostart already off")
+    except Exception as exc:
+        log("Auto/ERR", f"registry failed: {exc}")
+        return False
+    return True
 
 
 # ---------------------------------------------------------------- 语音：听
@@ -177,11 +241,13 @@ class Ear:
             import sounddevice as sd
         except Exception as exc:
             self.on_state(f"缺少麦克风依赖：{exc}")
+            log("Voice/ERR", f"missing sounddevice: {exc}")
             return
 
         folder = model_dir()
         if folder is None:
-            self.on_state("找不到语音模型，把 assets/models 放回来")
+            self.on_state("找不到语音模型")
+            log("Voice/ERR", "model folder missing")
             return
         try:
             onnx = ensure_model(folder)
@@ -197,7 +263,7 @@ class Ear:
             return
 
         log("Voice/ED", f"listening for 「{self._key}」")
-        self.on_state(f"等「{self._key}」")
+        self.on_state("就绪")
         pre, take, quiet, speaking = [], [], 0, False
         try:
             while not self._stop.is_set():
@@ -250,7 +316,7 @@ class Ear:
                 self.on_heard(tail)
             else:
                 self._awake = True
-                self.on_state("我在听")
+                self.on_state("正在聆听")
             return
         if self._awake:
             self._awake = False
@@ -384,34 +450,151 @@ class Hotkey(QThread):
             ctypes.windll.user32.PostThreadMessageW(self._tid, WM_QUIT, 0, 0)
 
 
-# ---------------------------------------------------------------- 唯一的窗口
-class Window(QWidget):
-    """固定 800×600，一页到底：上面填参数，下面问答。没有选项卡、没有动画。"""
+# ---------------------------------------------------------------- 两个窗口的底子
+class Frame(QWidget):
+    """无边框、无窗口背景，按住任意空白处就能拖走；任务栏里照样有一格。"""
+
+    def __init__(self, title):
+        super().__init__()
+        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setWindowTitle(title)
+        self.setStyleSheet(STYLE)
+        self._grip = None
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._grip = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self._grip is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self.move(event.globalPosition().toPoint() - self._grip)
+            event.accept()
+
+    def mouseReleaseEvent(self, event):
+        self._grip = None
+
+
+def close_button(tip):
+    btn = QPushButton("✕")
+    btn.setObjectName("close")
+    btn.setToolTip(tip)
+    return btn
+
+
+# ---------------------------------------------------------------- 很小的问答条
+class Ask(Frame):
+    """一条小窄条：上面输入框，中间临时贴答案，下面是状态。没有底色、没有动画。"""
 
     submitted = pyqtSignal(str)
-    saved = pyqtSignal(dict)
 
     def __init__(self):
-        super().__init__()
+        super().__init__("AuroraEcho Mini")
+        self.setFixedWidth(420)
+        self.input = QLineEdit()
+        self.input.setPlaceholderText("不方便说话就打字，回车发送")
+        self.input.returnPressed.connect(self._on_send)
+
+        self.answer = QLabel()
+        self.answer.setWordWrap(True)
+        self.answer.setVisible(False)
+
+        self.status = QLabel("就绪")
+        self.status.setObjectName("dim")
+
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        top.addWidget(self.input, 1)
+        top.addWidget(close_button("收起"))
+
+        foot = QHBoxLayout()
+        foot.addWidget(self.status)
+        foot.addStretch(1)
+
+        box = QVBoxLayout(self)
+        box.setContentsMargins(14, 12, 10, 10)
+        box.setSpacing(6)
+        box.addLayout(top)
+        box.addWidget(self.answer)
+        box.addLayout(foot)  # 状态贴着底边
+
+        self.input.setFocus()
+        self._worker = None
+        self._fit()
+
+    def _fit(self):
+        self.adjustSize()
+
+    def set_status(self, text):
+        self.status.setText(text)
+
+    def _on_send(self):
+        text = self.input.text().strip()
+        if text:
+            self.input.clear()
+            self.submitted.emit(text)
+
+    def ask(self, question, from_voice=False):
+        if self._worker and self._worker.isRunning():
+            self.set_status("上一句还在答")
+            return
+        self.show()
+        self.raise_()
+        self.input.setFocus()
+        if not from_voice:
+            self.input.setText(question)
+        self.answer.setVisible(True)
+        self.answer.setText(f"你：{question}")
+        self.answer.setStyleSheet(f"color:{DIM};")
+        self._fit()
+        self.set_status("正在思考")
+        log("Ask/ING", f"{question[:40]}")
+        self._worker = Worker(question, self)
+        self._worker.done.connect(lambda text, q=question: self._on_answer(q, text))
+        self._worker.start()
+
+    def _on_answer(self, question, text):
+        self.answer.setVisible(True)
+        self.answer.setText(text)
+        self.answer.setStyleSheet(f"color:{TEXT};")
+        self._fit()
+        self.set_status("就绪")
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.hide()
+        else:
+            super().keyPressEvent(event)
+
+    def hideEvent(self, event):
+        self.answer.setVisible(False)
+        self.answer.clear()
+        self._fit()
+        super().hideEvent(event)
+
+
+# ---------------------------------------------------------------- 设置窗本身
+class Settings(Frame):
+    """启动先看见这个；没有动画，静默出来。关掉它 = 退出程序。"""
+
+    saved = pyqtSignal(dict)
+    quit_asked = pyqtSignal()
+
+    def __init__(self):
+        super().__init__("AuroraEcho Mini · 设置")
         cfg = load()
-        self.setWindowTitle("AuroraEcho Mini")
-        self.setFixedSize(800, 600)  # 窗口写死，拉不动
-        self.setStyleSheet(
-            f"QWidget{{background:{BG};color:{TEXT};font-family:'Microsoft YaHei';font-size:13px;}}"
-            f"QLabel{{color:{DIM};}}"
-            f"QLineEdit,QComboBox,QKeySequenceEdit,QTextBrowser{{background:#0e1114;border:1px solid {LINE};"
-            f"border-radius:8px;padding:7px 10px;color:{TEXT};}}"
-            f"QPushButton{{background:{ACCENT};border:0;border-radius:8px;padding:7px 20px;"
-            f"color:#08120c;font-weight:600;}}"
-            f"QPushButton#ghost{{background:#1b2026;color:{TEXT};font-weight:400;}}"
-            "QScrollBar:vertical{background:transparent;width:8px;}"
-            f"QScrollBar::handle:vertical{{background:{LINE};border-radius:4px;}}"
-        )
+        self.setFixedWidth(560)
 
-        self.state = QLabel(f"等「{cfg['wake word']}」")
-        self.state.setStyleSheet(f"color:{DIM};font-size:12px;")
+        head = QHBoxLayout()
+        title = QLabel("AuroraEcho Mini")
+        title.setStyleSheet(f"font-size:15px;font-weight:600;color:{ACCENT};")
+        head.addWidget(title)
+        head.addStretch(1)
+        shut = close_button("退出程序")
+        shut.clicked.connect(self.quit_asked.emit)
+        head.addWidget(shut)
 
-        # ---- 上半截：模型 / 快捷键 / 唤醒词
         self.provider = QComboBox()
         self.provider.addItems(["ollama", "api"])
         self.provider.setCurrentText(cfg["provider"])
@@ -425,8 +608,8 @@ class Window(QWidget):
         self.wake = QLineEdit(cfg["wake word"])
 
         form = QGridLayout()
-        form.setHorizontalSpacing(12)
-        form.setVerticalSpacing(9)
+        form.setHorizontalSpacing(10)
+        form.setVerticalSpacing(8)
         rows = [
             ("引擎", self.provider, "模型", self.model),
             ("接口地址", self.base, "API Key", self.key),
@@ -440,44 +623,39 @@ class Window(QWidget):
         form.setColumnStretch(0, 1)
         form.setColumnStretch(2, 1)
 
-        self.save_btn = QPushButton("保存")
-        self.save_btn.clicked.connect(self.store)
-        self.hide_btn = QPushButton("藏进托盘")
-        self.hide_btn.setObjectName("ghost")
-        self.hide_btn.clicked.connect(self.hide)
-        rule = QFrame()
-        rule.setFrameShape(QFrame.Shape.HLine)
-        rule.setStyleSheet(f"color:{LINE};")
+        self.auto = QCheckBox("开机自启")
+        self.auto.setChecked(bool(cfg["autostart"]))
+        self.hidden = QCheckBox("启动时不显示窗口")
+        self.hidden.setChecked(bool(cfg["start hidden"]))
+        toggles = QHBoxLayout()
+        toggles.addWidget(self.auto)
+        toggles.addSpacing(18)
+        toggles.addWidget(self.hidden)
+        toggles.addStretch(1)
 
-        # ---- 下半截：答案 + 输入
-        self.answer = QTextBrowser()
-        self.answer.setStyleSheet(
-            f"QTextBrowser{{background:#0e1114;border:1px solid {LINE};border-radius:10px;"
-            f"padding:12px 14px;font-size:14px;}}"
-        )
-        self.answer.setOpenExternalLinks(True)
-        self.input = QLineEdit()
-        self.input.setPlaceholderText("打字问也行，回车发送")
-        self.input.returnPressed.connect(self._on_send)
+        self.store_btn = QPushButton("保存")
+        self.store_btn.clicked.connect(self.store)
+        self.tray_btn = QPushButton("收进托盘")
+        self.tray_btn.setObjectName("ghost")
+        self.tray_btn.clicked.connect(self.hide)
+        self.tip = QLabel("")
+        self.tip.setObjectName("dim")
 
-        bottom = QHBoxLayout()
-        bottom.addWidget(self.save_btn)
-        bottom.addWidget(self.hide_btn)
-        bottom.addStretch(1)
-        bottom.addWidget(self.state)
+        acts = QHBoxLayout()
+        acts.addWidget(self.store_btn)
+        acts.addWidget(self.tray_btn)
+        acts.addWidget(self.tip)
+        acts.addStretch(1)
 
         box = QVBoxLayout(self)
-        box.setContentsMargins(26, 22, 26, 20)
-        box.setSpacing(12)
+        box.setContentsMargins(18, 14, 14, 14)
+        box.setSpacing(10)
+        box.addLayout(head)
         box.addLayout(form)
-        box.addLayout(bottom)
-        box.addWidget(rule)
-        box.addWidget(self.answer, 1)
-        box.addWidget(self.input)
+        box.addLayout(toggles)
+        box.addLayout(acts)
+        self.adjustSize()
 
-        self._worker = None
-
-    # ---- 存取
     def values(self):
         cfg = load()
         cfg["provider"] = self.provider.currentText()
@@ -486,48 +664,16 @@ class Window(QWidget):
         cfg["api key"] = self.key.text().strip()
         cfg["hotkey"] = self.hotkey.keySequence().toString() or "Ctrl+Alt+Space"
         cfg["wake word"] = self.wake.text().strip() or "你好极光"
+        cfg["autostart"] = self.auto.isChecked()
+        cfg["start hidden"] = self.hidden.isChecked()
         return cfg
 
     def store(self):
         cfg = self.values()
         save(cfg)
-        self.set_state(f"等「{cfg['wake word']}」")
-        self.note(f"已保存 · 模型 {cfg['model']} · 快捷键 {cfg['hotkey']}")
+        set_autostart(cfg["autostart"])
+        self.tip.setText("已保存，立刻生效")
         self.saved.emit(cfg)
-
-    def set_state(self, text):
-        self.state.setText(text)
-
-    def note(self, text):
-        self.answer.append(f"<span style='color:{DIM}'>{text}</span>")
-
-    def show_answer(self, question, text):
-        self.answer.append(f"<p style='color:{ACCENT};margin:10px 0 4px'>你：{question}</p>")
-        self.answer.append(f"<p style='margin:0 0 12px'>{text}</p>")
-        bar = self.answer.verticalScrollBar()
-        bar.setValue(bar.maximum())
-
-    # ---- 问答
-    def _on_send(self):
-        text = self.input.text().strip()
-        if text:
-            self.input.clear()
-            self.submitted.emit(text)
-
-    def ask(self, question):
-        if self._worker and self._worker.isRunning():
-            self.note("上一句还没答完，稍等")
-            return
-        self.note("正在想…")
-        self.set_state("正在想")
-        log("Ask/ING", f"{question[:40]}")
-        self._worker = Worker(question, self)
-        self._worker.done.connect(lambda text, q=question: self._on_answer(q, text))
-        self._worker.start()
-
-    def _on_answer(self, question, text):
-        self.show_answer(question, text)
-        self.set_state(f"等「{load()['wake word']}」")
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
@@ -553,38 +699,44 @@ class App(QObject):
     def __init__(self, qapp):
         super().__init__()
         self.qapp = qapp
-        self.window = Window()
-        self.window.submitted.connect(self.window.ask)
-        self.window.saved.connect(self.apply)
-        self.ear = Ear(self._on_woke, self._on_heard, self.window.set_state)
+        self.ask_win = Ask()
+        self.settings = Settings()
+        self.ask_win.submitted.connect(self.ask_win.ask)
+        self.settings.saved.connect(self.apply)
+        self.settings.quit_asked.connect(self.quit)
+        self.ear = Ear(self._on_woke, self._on_heard, self.ask_win.set_status)
         self.hotkey = None
         self.tray = self._tray()
 
     def _tray(self):
         tray = QSystemTrayIcon(tray_icon(), self)
         menu = QMenu()
-        menu.addAction(QAction("打开窗口", menu, triggered=self.show))
+        menu.addAction(QAction("问答", menu, triggered=self._on_hotkey))
+        menu.addAction(QAction("设置", menu, triggered=self.show_settings))
         menu.addSeparator()
         menu.addAction(QAction("退出", menu, triggered=self.quit))
         tray.setContextMenu(menu)
         tray.setToolTip("AuroraEcho Mini")
         tray.activated.connect(
-            lambda why: self.show() if why == QSystemTrayIcon.ActivationReason.Trigger else None
+            lambda why: self._on_hotkey() if why == QSystemTrayIcon.ActivationReason.Trigger else None
         )
         tray.show()
         return tray
 
     def start(self):
         cfg = load()
-        log("App/ING", f"AuroraEcho Mini up, model {cfg['model']}")
+        # 静默启动：没有加载窗、没有动画，日志也不弹东西
+        log("Boot/ING", f"silent start, model {cfg['model']}")
         self.ear.start()
         self.bind_hotkey(cfg["hotkey"])
-        self.show()
+        log("Boot/ED", "tray ready")
+        if not cfg["start hidden"]:
+            self.show_settings()
 
-    def show(self):
-        self.window.show()
-        self.window.raise_()
-        self.window.activateWindow()
+    def show_settings(self):
+        self.settings.show()
+        self.settings.raise_()
+        self.settings.activateWindow()
 
     def apply(self, cfg):
         """保存后立刻生效：换快捷键、换唤醒词，都不用重启。"""
@@ -601,20 +753,24 @@ class App(QObject):
 
     def _on_hotkey(self):
         log("Key/ED", "hotkey fired")
-        self.show()
+        self.ask_win.show()
+        self.ask_win.raise_()
+        self.ask_win.activateWindow()
+        self.ask_win.input.setFocus()
         self.ear.expect()
-        self.window.note("听着，直接说问题")
+        self.ask_win.set_status("正在聆听")
 
     def _on_woke(self):
-        self.show()
-        self.window.set_state("我在听")
+        self.ask_win.show()
+        self.ask_win.raise_()
+        self.ask_win.activateWindow()
+        self.ask_win.set_status("正在聆听")
 
     def _on_heard(self, text):
-        self.show()
-        self.window.ask(text)
+        self.ask_win.ask(text, from_voice=True)
 
     def quit(self):
-        log("App/ING", "quitting")
+        log("Boot/ING", "quitting")
         self.ear.stop()
         if self.hotkey:
             self.hotkey.stop()
