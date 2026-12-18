@@ -52,11 +52,12 @@ GATE, MIN_RMS = 0.34, 60
 
 ACCENT = "#4ae38a"  # 绿，一直这个色
 TEXT, DIM = "#e6e9ec", "#8f9aa6"
-FILL, EDGE = "rgba(12,15,18,205)", "rgba(110,170,140,120)"
+BG = "#16191d"  # 实色窗口底，不做透明
+FILL, EDGE = "#0e1114", "#2b3a33"
 
 STYLE = f"""
 * {{ color: {TEXT}; font-family: 'Microsoft YaHei'; font-size: 13px; }}
-QWidget {{ background: transparent; }}
+QWidget {{ background: {BG}; }}
 QLineEdit, QComboBox, QKeySequenceEdit {{
     background: {FILL}; border: 1px solid {EDGE}; border-radius: 7px;
     padding: 6px 9px; selection-background-color: {ACCENT}; selection-color: #08120c;
@@ -459,35 +460,18 @@ class Hotkey(QThread):
 
 # ---------------------------------------------------------------- 两个窗口的底子
 class Frame(QWidget):
-    """无边框、无窗口背景，按住任意空白处就能拖走；任务栏里照样有一格。"""
+    """普通窗口：系统标题栏 + 实色底，不透明。
+
+    之前用 WA_TranslucentBackground 做「无背景」，结果 Windows 把它当分层窗口：
+    alpha=0 的地方点击直接穿透到桌面，窗口收不到鼠标、也拿不到焦点，只能按快捷键。
+    所以这里改回不透明，代价是有了标题栏，换来点得到、点得进去。
+    """
 
     def __init__(self, title):
         super().__init__()
-        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setWindowFlags(Qt.WindowType.Window)
         self.setWindowTitle(title)
         self.setStyleSheet(STYLE)
-        self._grip = None
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._grip = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-            event.accept()
-
-    def mouseMoveEvent(self, event):
-        if self._grip is not None and event.buttons() & Qt.MouseButton.LeftButton:
-            self.move(event.globalPosition().toPoint() - self._grip)
-            event.accept()
-
-    def mouseReleaseEvent(self, event):
-        self._grip = None
-
-
-def close_button(tip):
-    btn = QPushButton("✕")
-    btn.setObjectName("close")
-    btn.setToolTip(tip)
-    return btn
 
 
 # ---------------------------------------------------------------- 很小的问答条
@@ -513,7 +497,6 @@ class Ask(Frame):
         top = QHBoxLayout()
         top.setSpacing(6)
         top.addWidget(self.input, 1)
-        top.addWidget(close_button("收起"))
 
         foot = QHBoxLayout()
         foot.addWidget(self.status)
@@ -574,6 +557,11 @@ class Ask(Frame):
         else:
             super().keyPressEvent(event)
 
+    def closeEvent(self, event):
+        """点标题栏的 ✕ 只是收起，程序继续在托盘里听。"""
+        self.hide()
+        event.ignore()
+
     def hideEvent(self, event):
         self.answer.setVisible(False)
         self.answer.clear()
@@ -598,9 +586,6 @@ class Settings(Frame):
         title.setStyleSheet(f"font-size:15px;font-weight:600;color:{ACCENT};")
         head.addWidget(title)
         head.addStretch(1)
-        shut = close_button("退出程序")
-        shut.clicked.connect(self.quit_asked.emit)
-        head.addWidget(shut)
 
         self.provider = QComboBox()
         self.provider.addItems(["ollama", "api"])
@@ -687,6 +672,11 @@ class Settings(Frame):
             self.hide()
         else:
             super().keyPressEvent(event)
+
+    def closeEvent(self, event):
+        """设置窗点标题栏 ✕ = 真的退出，不是缩回托盘。"""
+        event.accept()
+        self.quit_asked.emit()
 
 
 def tray_icon():
