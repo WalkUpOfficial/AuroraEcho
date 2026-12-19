@@ -1,11 +1,13 @@
 """嘴：把回答念出来。
 
-三套嗓子，在设置 → 高级操作里选：
-  系统自带  Windows 的 System.Speech（离线、零依赖，声音偏机械但稳）
-  Edge TTS  微软在线神经音色（edge-tts），最自然；晓伊那一档最接近曼波那种少女音
-  关闭      不念
+标准版只留一套在线嗓子：
+  Edge TTS  微软在线神经音色（edge-tts），最自然；晓晓那一档最接近曼波那种少女音
+            它必须联网。断网时自动退回 Windows 的 System.Speech 顶着念。
 
-选哪套、哪个音色都落在 config/startup/AuroraEcho.json，主程序每 2 秒重读一次，
+本地离线那一套（piper 小丫 20MB + sherpa-onnx）只放在 Pro 版里，
+标准版不再带模型、也不再提供这个选项。
+
+哪个音色落在 config/startup/AuroraEcho.json，主程序每 2 秒重读一次，
 设置里改完不用重启。念之前先把 Markdown 符号、代码块、链接摘掉，
 不然「星号星号」也会被念出来。
 """
@@ -26,6 +28,11 @@ import sys as _sys
 
 _sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # 从别处启动也能找到 conf.py
 import conf as _conf
+
+# ---- 以下是 config/params.json 的默认值；conf.apply 会用那里的真实内容覆盖
+# 只给静态检查和「配置丢了」兜底，改数值请改 config/params.json。
+DEFAULT_ENGINE = 'Edge TTS'
+EDGE_VOICES = [['晓晓 · 温柔亲和（默认，曼波那档）', 'zh-CN-XiaoxiaoNeural'], ['晓伊 · 少女音', 'zh-CN-XiaoyiNeural'], ['云希 · 青年男声', 'zh-CN-YunxiNeural'], ['云扬 · 少年感', 'zh-CN-YunyangNeural']]
 
 _conf.apply(globals(), "tts")
 # 朗读引擎清单在 config/options.json 的 tts_engines 里
@@ -118,6 +125,41 @@ def clean(text):
     return body
 
 
+def split(text, limit=48):
+    """把整段话切成能一句一句合成的短句。
+
+    整段一起合成，几百字要等好几秒才出声；切开之后第一句一秒内就能开口，
+    后面边播边合成，听感上几乎是立刻响应。
+    """
+    body = re.sub(r"[ \t]*\n+[ \t]*", "。", str(text or "")).strip()
+    print(f"[TTS] 切句，原文 {len(body)} 字，单句上限 {limit}")
+    parts = []
+    for chunk in re.split(r"(?<=[。！？!?；;])", body):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        if len(chunk) <= limit:
+            parts.append(chunk)
+            continue
+        for piece in re.split(r"(?<=[，,、：:])", chunk):
+            piece = piece.strip()
+            if not piece:
+                continue
+            while len(piece) > limit:  # 连逗号都没有的长句，硬切
+                parts.append(piece[:limit])
+                piece = piece[limit:]
+            if piece:
+                parts.append(piece)
+    merged = []
+    for part in parts:  # 太碎的并起来，别一句一句念成结巴
+        if merged and len(merged[-1]) + len(part) <= 14:
+            merged[-1] += part
+        else:
+            merged.append(part)
+    print(f"[TTS] 切成 {len(merged)} 句：{''.join(str(len(p)) + ' ' for p in merged[:12]).strip()}")
+    return merged
+
+
 def speak_system(text, voice=""):
     """让 Windows 自己念；返回进程句柄，调用方想打断就 terminate()。
 
@@ -185,3 +227,5 @@ def synth_edge(text, voice=DEFAULT_EDGE_VOICE):
         raise RuntimeError("Edge TTS 没有产出音频")
     print(f"[TTS] Edge 音频就绪，{out.stat().st_size} 字节，用时 {time.perf_counter() - began:.2f} 秒")
     return str(out)
+
+

@@ -38,6 +38,19 @@ import sys as _sys
 from pathlib import Path as _Path
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 import conf as _conf
+# ---- 以下是 config/params.json 的默认值；conf.apply 会用那里的真实内容覆盖
+# 只给静态检查和「配置丢了」兜底，改数值请改 config/params.json。
+BLOCK = 3200
+MAX_BLOCKS = 75
+MIN_RMS = 40
+MIN_SPEECH_BLOCKS = 2
+MODEL_BYTES = 239233841
+PARTS_GLOB = 'model.int8.onnx.xz.*'
+PREROLL_BLOCKS = 2
+RATE = 16000
+SILENCE_BLOCKS = 5
+THREADS = 2
+
 _conf.apply(globals(), "listen")
 
 

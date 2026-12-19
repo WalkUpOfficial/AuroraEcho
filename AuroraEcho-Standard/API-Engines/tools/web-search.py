@@ -14,6 +14,15 @@ import sys as _sys
 from pathlib import Path as _Path
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 import conf as _conf
+# ---- 以下是 config/params.json 的默认值；conf.apply 会用那里的真实内容覆盖
+# 只给静态检查和「配置丢了」兜底，改数值请改 config/params.json。
+ARGS = {'query': {'type': 'string', 'description': '搜索关键词'}, 'count': {'type': 'integer', 'description': '要几条，默认 5，最多 10'}}
+DESC = '联网搜索关键词，返回若干条标题、链接和摘要。需要最新消息或不知道去哪个网站找时调用。'
+NAME = 'web_search'
+PERM = 'perm web search'
+REQUIRED = ['query']
+TITLE = '联网搜索'
+
 _conf.apply(globals(), "tool-web-search")
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"

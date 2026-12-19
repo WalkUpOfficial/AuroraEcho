@@ -1,0 +1,568 @@
+{
+    "AuroraEcho": {
+        "WINDOW_WIDTH": 800,
+        "WINDOW_HEIGHT": 500,
+        "CORNER": 20,
+        "LOADING_OPACITY": 0.5,
+        "REST_OPACITY": 1.0,
+        "FADE_IN_MS": 420,
+        "ENTRANCE_SCALE": 0.96,
+        "START_HOLD_MS": 1000,
+        "FADE_MS": 600,
+        "FADE_OUT_MS": 320,
+        "HIDE_DELAY_MS": 500,
+        "ANSWER_BASE_MS": 2400,
+        "ANSWER_PER_CHAR_MS": 45,
+        "ANSWER_MAX_MS": 12000,
+        "ANSWER_TAIL_MS": 900,
+        "SPEECH_POLL_MS": 120,
+        "LONG_ANSWER_CHARS": 180,
+        "BOARD_OPACITY": 0.5,
+        "BOARD_FADE_MS": 180,
+        "BOARD_EXPAND_MS": 560,
+        "BOARD_COLLAPSE_MS": 320,
+        "BOARD_W_RATIO": 1.0,
+        "BOARD_H_RATIO": 1.0,
+        "BOARD_MAX_W": 0,
+        "BOARD_MAX_H": 0,
+        "BOARD_TITLE_PT": 36,
+        "BOARD_TITLE_SPACING": 12.0,
+        "BOARD_BODY_PT": 15,
+        "BOARD_BTN_H": 34,
+        "BOARD_BTN_W": 104,
+        "INPUT_H": 38,
+        "MODEL": "qwen3:8b",
+        "WARM_PROMPT": "你好！请说中文！",
+        "SPEECH_WARM_MS": 5000,
+        "COLOR_TEXT": "#E6EEFF",
+        "COLOR_DIM": "#8FA0BC",
+        "COLOR_READY": "#7CF7D0",
+        "COLOR_WARN": "#F0B36B",
+        "STATUS_PT": 13,
+        "ORB_TICK_MS": 10,
+        "ORB_BLADES": 14,
+        "ORB_CORE": 0.26,
+        "ORB_HALO": 1.16,
+        "ORB_LEVEL_TAU": 0.16,
+        "VIDEO_WIDTH": 800,
+        "VIDEO_FPS": 24,
+        "VIDEO_FRAME_GAP_MS": 33,
+        "VIDEO_CRF": 30,
+        "VIDEO_MAX_PIXELS": 1300000,
+        "GREEN_CORE": "#4AE38A",
+        "PEACH_CORE": "#FFD8E3",
+        "WAVE_CORE": "#96E9FF",
+        "ANIM_HZ": 240,
+        "ANIM_TICK_MS": 5,
+        "OPACITY_TICK_MS": 10,
+        "ANSWER_PT": 10,
+        "ANSWER_PT_MIN": 8,
+        "ANSWER_PT_MAX": 28,
+        "ANSWER_PAD": 12,
+        "ANSWER_PAD_Y": 8,
+        "ANSWER_MIN_H": 46,
+        "ANSWER_MAX_H": 170,
+        "BOARD_SETTLE_MS": 220,
+        "BOARD_TICK_MS": 8,
+        "BOARD_TEXT_MAX_W": 0,
+        "BOARD_BOTTOM_MS": 36,
+        "BOARD_GAP_MS": 22,
+        "BOARD_SIDE_MS": 64
+    },
+    "Settings": {
+        "CORE_R": 9.0,
+        "RING_R": 21.0,
+        "RING_WIDTH": 3.75,
+        "GLOW_R": 45.0,
+        "DOT_BOX": 100,
+        "APPEAR_MS": 210,
+        "HOLD_MS": 575,
+        "RETRACT_MS": 255,
+        "EXPAND_MS": 600,
+        "GREEN": "#4AE38A",
+        "BG_TOP": "#12151A",
+        "BG_BOTTOM": "#090B0E",
+        "CORNER": 26.0,
+        "NAV_LEFT": 96,
+        "NAV_WIDTH": 300,
+        "NAV_ITEM_H": 46,
+        "NAV_ITEM_GAP": 6,
+        "NAV_SLIDE": 40,
+        "NAV_STAGGER_MS": 55,
+        "NAV_DUR_MS": 420,
+        "TEXT_FAMILY": "Microsoft YaHei UI",
+        "LOG_FAMILY": "Consolas",
+        "TEXT_PT": 15,
+        "TEXT_COLOR": "#C9D3DD",
+        "TEXT_SELECTED": "#F6FAFD",
+        "HL_BG": "#FFFFFF16",
+        "HL_BORDER": "#FFFFFF22",
+        "HL_BAR": "#EEF7FCD2",
+        "HL_MOVE_MS": 500,
+        "TITLE_TEXT": "Aurora Echo",
+        "TITLE_FAMILIES": [
+            "Bahnschrift SemiBold",
+            "Bahnschrift",
+            "Cascadia Mono",
+            "Consolas"
+        ],
+        "TITLE_PT": 21,
+        "TITLE_SPACING": 3.2,
+        "TITLE_TOP": 92,
+        "TITLE_HEIGHT": 34,
+        "TITLE_GAP": 26,
+        "TITLE_COLOR": "#E8F0F6",
+        "BTN_W": 34,
+        "BTN_H": 27,
+        "BTN_GAP": 8,
+        "BTN_RADIUS": 9.0,
+        "BTN_RIGHT": 26,
+        "BTN_TOP": 18,
+        "BTN_COLOR": "#E4ECF2",
+        "BTN_FADE_MS": 320,
+        "BTN_FADE_DELAY": 380,
+        "CLOSE_FADE_MS": 320,
+        "MINIMIZE_FADE_MS": 280,
+        "PAGE_PAD": 66,
+        "PAGE_TITLE_PT": 18,
+        "ROW_H": 66,
+        "ROW_COMPACT_H": 56,
+        "ROW_LABEL_PT": 13,
+        "ROW_DESC_PT": 9,
+        "CONTENT_W": 620,
+        "PAGE_FADE_MS": 320,
+        "PAGE_FADE_OUT_MS": 220,
+        "PAGE_FADE_DELAY": 240,
+        "PAGE_RISE": 18.0,
+        "PAGE_DEPTH": 1.0,
+        "PAGE_IN_MS": 350,
+        "PAGE_OUT_X": 36.0,
+        "PAGE_OUT_MS": 200,
+        "PAGE_ENTER_GAP": 150,
+        "PAGE_TICK_MS": 8,
+        "ROW_LABEL_COLOR": "#DEE8F0",
+        "ROW_DESC_COLOR": "#7E8B99",
+        "TOGGLE_W": 48,
+        "TOGGLE_H": 28,
+        "TOGGLE_KNOB": 22,
+        "TOGGLE_PAD": 3,
+        "TOGGLE_MS": 180,
+        "TRACK_OFF": "#FFFFFF1A",
+        "TRACK_ON": "#4AE38AEB",
+        "KNOB_COLOR": "#F8FAFC",
+        "WAKE_DEFAULT": "你好极光",
+        "ADV_ROW_H": 66,
+        "TTS_ROW_H": 62,
+        "HOTKEY_W": 190,
+        "HOTKEY_H": 30,
+        "PARAM_ROW_H": 26,
+        "WAKE_ROW_H": 62,
+        "WAKE_WORD_W": 220,
+        "WAKE_CARD_H": 152,
+        "THEME_CARD_H": 84,
+        "THEME_GAP": 12,
+        "THEME_PREVIEW": 56,
+        "THEME_PATH_TOP_GAP": 18,
+        "THEME_PATH_H": 34,
+        "LANG_ROW_H": 62,
+        "RUN_KEY": "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+        "RUN_NAME": "AuroraEcho",
+        "ANIM_HZ": 180,
+        "ANIM_TICK_MS": 5,
+        "ENGINE_ROW_H": 58,
+        "FIELD_W": 260,
+        "CHOICE_W": 240,
+        "SHOP_ROW_H": 44,
+        "SHOP_HEAD_GAP": 34
+    },
+    "logbook": {
+        "KEEP_DAYS": 7,
+        "LINE_GAP": 0.02
+    },
+    "tts": {
+        "DEFAULT_ENGINE": "系统自带",
+        "LOCAL_ENGINE": "本地离线",
+        "LOCAL_MODELS": [
+            "vits-piper-zh_CN-xiao_ya-medium-int8"
+        ],
+        "EDGE_VOICES": [
+            [
+                "晓晓 · 温柔亲和（默认，曼波那档）",
+                "zh-CN-XiaoxiaoNeural"
+            ],
+            [
+                "晓伊 · 少女音",
+                "zh-CN-XiaoyiNeural"
+            ],
+            [
+                "云希 · 青年男声",
+                "zh-CN-YunxiNeural"
+            ],
+            [
+                "云扬 · 少年感",
+                "zh-CN-YunyangNeural"
+            ]
+        ],
+        "LOCAL_VOICES": {
+            "小丫": 0
+        },
+        "LOCAL_VOICE": "小丫"
+    },
+    "ask": {
+        "POLL": 0.25,
+        "OLLAMA_TIMEOUT": 180
+    },
+    "ollama": {
+        "SYSTEM": "你是一个可以直接访问本机的助手。",
+        "THINK_STYLE": {
+            "极低": [
+                "不要思考，也不要分析：读完问题直接给答案。能用一句话说清就一句话，能几个词说清就几个词。不要写「让我想想」这类过渡，不要解释你为什么这么答，也不要列长清单——除非对方明确要求步骤。",
+                false
+            ],
+            "低": [
+                "在脑子里快速过一遍再答，不要展开推理：先确认问题真正问的是什么，然后直接给结论，最多补一句必要的理由。不写思考过程、不做多种方案比较、不自我质疑，整段控制在三句话以内。",
+                true
+            ],
+            "普通": [
+                "",
+                true
+            ],
+            "高": [
+                "开口之前先在内部想透，再条理清楚地答：\n1. 先弄清这句话真正在问什么，有哪些隐含前提或约束；\n2. 抓住关键条件和因果，剔掉与结论无关的枝节；\n3. 给出结论，再补支撑它的理由、步骤或例子；\n4. 如果存在更优解或明显风险，用一句话点出来。\n分析要克制：不复述题面、不堆砌套话，结论放前面。",
+                true
+            ],
+            "极高": [
+                "必须完整、深入地思考，宁可慢也不能跳步：\n1. 先复述你理解到的核心问题，点出隐含条件、歧义和前提；有歧义就说明你按哪种理解作答；\n2. 把问题拆成几个子问题，逐个推导，每一步都讲清依据，不许凭感觉下结论；\n3. 至少比较两条不同思路或一个反例，说明为什么选这条；\n4. 得出答案后回头自检：每个条件是否都用上，有没有算错、漏项、单位错、自相矛盾；\n5. 最终按「结论 → 关键依据 → 需要注意的前提」组织答复，过程里说过的不要重复。\n实在不确定的地方，明确说不确定、缺什么信息，不要编。",
+                true
+            ],
+            "情感": [
+                "把回答当成在跟一个很近的人说话，不是在交报告。要求：\n1. 先接住对方的情绪，再谈事情。对方在难过、委屈、害怕，就先明确说出你听懂了什么（比如『听起来这件事把你憋了很久』），别一上来就给方案；对方在高兴、在炫耀，就跟着一起高兴，热情一点，别泼冷水。\n2. 语气要口语，长短句交替，像真的在说话：可以有『嗯』『其实』『说实话』这种起头的词，也可以停顿一下再说下一句，不要一路排比、不要念稿感。\n3. 共情要具体，不要空泛。少说『我理解你的感受』，多说『这事换谁都会憋屈，尤其是你已经……』这种点到具体处的句子。\n4. 别用『作为一个AI』『首先/其次/最后』这类腔调，也别动不动列清单、加小标题——真要分点，就用说话的方式分。\n5. 情绪浓度跟着对方走：他低落就温一点、慢一点；他喜庆就亮一点、快一点，该开玩笑的时候可以轻轻接一句。\n6. 别过度煽情、别假装有身体、别编造经历；不确定的事照实说不确定，事实该准还是得准。\n7. 结尾不要总结陈词，像聊天那样自然收住就行。",
+                true
+            ]
+        },
+        "LEVEL_NAME": {
+            "极低": "lowest",
+            "低": "low",
+            "普通": "normal",
+            "高": "high",
+            "极高": "highest",
+            "情感": "warm"
+        },
+        "RESULT_LIMIT": 300
+    },
+    "agent-loop": {
+        "MAX_TURNS": 10,
+        "IMAGE_MAX_WIDTH": 1280,
+        "IMAGE_QUALITY": 82
+    },
+    "claude": {
+        "NAME": "Claude",
+        "BASE_URL": "https://api.anthropic.com",
+        "MODEL": "claude-3-5-haiku-latest",
+        "VERSION": "2023-06-01",
+        "MAX_TURNS": 4
+    },
+    "deepseek": {
+        "NAME": "DeepSeek",
+        "BASE_URL": "https://api.deepseek.com/v1",
+        "MODEL": "deepseek-chat"
+    },
+    "doubao": {
+        "NAME": "豆包",
+        "BASE_URL": "https://ark.cn-beijing.volces.com/api/v3",
+        "MODEL": "doubao-seed-1-6"
+    },
+    "kimi": {
+        "NAME": "Kimi",
+        "BASE_URL": "https://api.moonshot.cn/v1",
+        "MODEL": "moonshot-v1-32k"
+    },
+    "openai": {
+        "NAME": "OpenAI",
+        "BASE_URL": "https://api.openai.com/v1",
+        "MODEL": "gpt-4o-mini"
+    },
+    "qwen": {
+        "NAME": "Qwen",
+        "BASE_URL": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "MODEL": "qwen-plus"
+    },
+    "pull-model": {
+        "HOST": "http://127.0.0.1:11434"
+    },
+    "system-info": {
+        "RESERVE_GB": 2.0,
+        "CATALOG": [
+            [
+                "qwen2.5:4b",
+                2.6,
+                "轻快，日常够用"
+            ],
+            [
+                "qwen3:4b",
+                2.6,
+                "新一点的 4B，会思考"
+            ],
+            [
+                "qwen2.5:7b",
+                4.7,
+                "综合最稳的 7B"
+            ],
+            [
+                "qwen3:8b",
+                5.2,
+                "当前默认，思考型"
+            ],
+            [
+                "deepseek-r1:8b",
+                5.2,
+                "推理见长的 8B"
+            ],
+            [
+                "llama3.2:3b",
+                2.0,
+                "最小，跑得飞快"
+            ],
+            [
+                "gemma3:4b",
+                3.3,
+                "谷歌系，文风克制"
+            ],
+            [
+                "deepseek-r1:1.5b",
+                1.1,
+                "应急用，显存再紧也能塞"
+            ]
+        ]
+    },
+    "i18n": {
+        "UI_LANGUAGES": [
+            "中文",
+            "English"
+        ],
+        "DEFAULT_LANGUAGE": "中文",
+        "DEFAULT_LOG_LANGUAGE": "English"
+    },
+    "listen": {
+        "RATE": 16000,
+        "BLOCK": 3200,
+        "THREADS": 2,
+        "SILENCE_BLOCKS": 5,
+        "MIN_SPEECH_BLOCKS": 2,
+        "MAX_BLOCKS": 75,
+        "PREROLL_BLOCKS": 2,
+        "MIN_RMS": 40,
+        "MODEL_BYTES": 239233841,
+        "PARTS_GLOB": "model.int8.onnx.xz.*"
+    },
+    "tool-clipboard": {
+        "NAME": "clipboard",
+        "TITLE": "剪贴板",
+        "PERM": "perm clipboard",
+        "DESC": "读取当前剪贴板里的文字，或把一段文字放进剪贴板。",
+        "ARGS": {
+            "action": {
+                "type": "string",
+                "enum": [
+                    "read",
+                    "write"
+                ],
+                "description": "read 读 / write 写"
+            },
+            "text": {
+                "type": "string",
+                "description": "write 时要放进去的文字"
+            }
+        },
+        "REQUIRED": [
+            "action"
+        ]
+    },
+    "tool-read-file": {
+        "NAME": "read_file",
+        "TITLE": "文件读取",
+        "PERM": "perm read file",
+        "DESC": "读取本机文本文件的内容；传目录路径时列出里面的文件。",
+        "ARGS": {
+            "path": {
+                "type": "string",
+                "description": "绝对路径，例如 C:\\Users\\name\\a.py 或 D:\\code"
+            }
+        },
+        "REQUIRED": [
+            "path"
+        ]
+    },
+    "tool-screen": {
+        "NAME": "get_screen",
+        "TITLE": "截屏",
+        "PERM": "perm screen",
+        "DESC": "把当前屏幕截图存成一张 PNG 文件。用户说“截个图”“看看屏幕上现在是什么”“把这一屏存下来”时用。它只负责拍下来，画面内容要由看图的模型自己看。",
+        "ARGS": {
+            "monitor": {
+                "type": "string",
+                "enum": [
+                    "all",
+                    "main"
+                ],
+                "description": "all=所有屏幕拼一张（默认）；main=只拍主屏"
+            },
+            "scale": {
+                "type": "integer",
+                "description": "缩放后的宽度上限，默认 1600；给 0 就保持原尺寸"
+            },
+            "name": {
+                "type": "string",
+                "description": "文件名前缀，可不填，默认 shot"
+            }
+        },
+        "REQUIRED": [],
+        "SHOT_DIR": "assets/screenshots",
+        "MAX_WIDTH": 1600
+    },
+    "tool-run-command": {
+        "NAME": "run_command",
+        "TITLE": "操控系统",
+        "PERM": "perm system",
+        "DESC": "在本机执行一条命令并返回输出；也能列出正在运行的进程。用户明确要求时才调用。",
+        "ARGS": {
+            "command": {
+                "type": "string",
+                "description": "要执行的命令行，例如 dir 或 python --version"
+            },
+            "timeout": {
+                "type": "integer",
+                "description": "最多等多少秒，默认 20"
+            }
+        },
+        "REQUIRED": [
+            "command"
+        ],
+        "TIMEOUT": 20,
+        "OUT_LIMIT": 4000
+    },
+    "tool-surface": {
+        "NAME": "surface",
+        "TITLE": "表面化操控",
+        "PERM": "surface control",
+        "DESC": "直接操作这台电脑：按键、组合键、点击鼠标、移动鼠标、滚轮、调音量、静音、锁屏、打开程序、打一段字。用户说“帮我按一下回车”“点那个按钮”“声音小一点”时用。",
+        "ARGS": {
+            "action": {
+                "type": "string",
+                "enum": [
+                    "press",
+                    "click",
+                    "move",
+                    "scroll",
+                    "volume",
+                    "mute",
+                    "lock",
+                    "open",
+                    "type"
+                ],
+                "description": "press=按键；click=点击；move=移动鼠标；scroll=滚轮；volume=设音量；mute=静音；lock=锁屏；open=打开程序；type=打一段字"
+            },
+            "keys": {
+                "type": "string",
+                "description": "按键或组合键，用减号连：enter、esc、ctrl-v、alt-tab"
+            },
+            "text": {
+                "type": "string",
+                "description": "action=type 时要打的字；action=open 时要打开的程序或路径"
+            },
+            "x": {
+                "type": "integer",
+                "description": "屏幕横坐标，action=click/move 时用"
+            },
+            "y": {
+                "type": "integer",
+                "description": "屏幕纵坐标，action=click/move 时用"
+            },
+            "button": {
+                "type": "string",
+                "description": "left / right / middle，默认 left"
+            },
+            "times": {
+                "type": "integer",
+                "description": "点几下或滚几格，默认 1"
+            },
+            "value": {
+                "type": "integer",
+                "description": "action=volume 时的音量，0 到 100"
+            }
+        },
+        "REQUIRED": [
+            "action"
+        ]
+    },
+    "tool-web-page": {
+        "NAME": "fetch_url",
+        "TITLE": "联网看网页",
+        "PERM": "perm web page",
+        "DESC": "拉取指定网页的正文纯文本。用户给出链接，或需要查看某个网页的具体内容时调用。",
+        "ARGS": {
+            "url": {
+                "type": "string",
+                "description": "完整网址，必须以 http:// 或 https:// 开头"
+            }
+        },
+        "REQUIRED": [
+            "url"
+        ]
+    },
+    "tool-web-search": {
+        "NAME": "web_search",
+        "TITLE": "联网搜索",
+        "PERM": "perm web search",
+        "DESC": "联网搜索关键词，返回若干条标题、链接和摘要。需要最新消息或不知道去哪个网站找时调用。",
+        "ARGS": {
+            "query": {
+                "type": "string",
+                "description": "搜索关键词"
+            },
+            "count": {
+                "type": "integer",
+                "description": "要几条，默认 5，最多 10"
+            }
+        },
+        "REQUIRED": [
+            "query"
+        ]
+    },
+    "tool-write-file": {
+        "NAME": "write_file",
+        "TITLE": "操控本地文件",
+        "PERM": "perm write file",
+        "DESC": "新建或改写本机文件、建目录、复制、移动、删除。用户点名要动某个文件时才能调用。",
+        "ARGS": {
+            "action": {
+                "type": "string",
+                "enum": [
+                    "write",
+                    "append",
+                    "mkdir",
+                    "copy",
+                    "move",
+                    "delete"
+                ],
+                "description": "write 覆盖写 / append 追加 / mkdir 建目录 / copy 复制 / move 移动 / delete 删除"
+            },
+            "path": {
+                "type": "string",
+                "description": "目标路径（绝对路径）"
+            },
+            "content": {
+                "type": "string",
+                "description": "write、append 时写进去的文本"
+            },
+            "target": {
+                "type": "string",
+                "description": "copy、move 时的目的地路径"
+            }
+        },
+        "REQUIRED": [
+            "action",
+            "path"
+        ]
+    }
+}

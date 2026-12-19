@@ -44,6 +44,7 @@ from PyQt6.QtWidgets import (
 
 HERE = Path(__file__).resolve().parent
 CONFIG = HERE / "config" / "mini.json"
+THINK = HERE / "config" / "think.json"  # 推理深度六档：提示词 + think 开关
 MODEL_NAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 MODEL_BYTES = 239233841
 RATE, BLOCK, THREADS = 16000, 3200, 2
@@ -92,6 +93,7 @@ DEFAULTS = {
     "base url": "http://127.0.0.1:11434",
     "api key": "",
     "system": "你是 AuroraEcho，说话像人，简短、直接、有温度。",
+    "thinking level": "普通",
     "autostart": False,
     "start hidden": False,
 }
@@ -344,39 +346,85 @@ class Ear:
         return 0.0 if rms <= MIN_RMS else min(1.0, math.log10(rms / MIN_RMS) / 2.2)
 
 
+# ---------------------------------------------------------------- 推理深度
+def think_style(level):
+    """从 config/think.json 取这一档的（提示词, think 开关）。取不到就当普通。"""
+    try:
+        levels = json.loads(THINK.read_text(encoding="utf-8")).get("levels") or {}
+    except Exception as exc:
+        log("Think/ERR", f"read failed: {exc}")
+        levels = {}
+    item = levels.get(str(level or "普通")) or {}
+    return str(item.get("prompt") or ""), bool(item.get("think", True))
+
+
+def strip_think(text):
+    """模型把内心独白写在正文里（heretic 这类）：配对的整段丢掉，剩的标签抹掉。"""
+    while "<think>" in text and "</think>" in text:
+        a = text.find("<think>")
+        b = text.find("</think>", a)
+        text = text[:a] + text[b + len("</think>"):]
+    return text.replace("<think>", "").replace("</think>", "")
+
+
 # ---------------------------------------------------------------- AI：问
 def ask(question):
-    """本地 Ollama 和 OpenAI 格式的接口都走这条路，不额外装 SDK。"""
+    """本地 Ollama 和 OpenAI 格式的接口都走这条路，不额外装 SDK。
+
+    推理深度全在提示词里（config/think.json）：极低直接把 ollama 的 think 关掉，
+    模型压根不吐思考链；这里是超小版，所以不给它面板，档位写在 mini.json 里。
+    """
     cfg = load()
-    messages = [{"role": "system", "content": cfg["system"]}, {"role": "user", "content": question}]
+    style, do_think = think_style(cfg.get("thinking level"))
+    messages = [
+        {"role": "system", "content": cfg["system"] + ("\n" + style if style else "")},
+        {"role": "user", "content": question},
+    ]
     base = cfg["base url"].rstrip("/")
     headers = {"Content-Type": "application/json"}
-    if cfg["provider"] == "api":
+    local = cfg["provider"] != "api"
+    if local:
+        url = f"{base}/api/chat"
+    else:
         url = f"{base}/chat/completions"
         if cfg["api key"]:
             headers["Authorization"] = f"Bearer {cfg['api key']}"
-    else:
-        url = f"{base}/api/chat"
-    body = json.dumps({"model": cfg["model"], "messages": messages, "stream": False}).encode()
+
+    body = {"model": cfg["model"], "messages": messages, "stream": False}
+    if local:
+        body["think"] = do_think  # 极低：思考链直接关，首字最快
+    log("Think/ING", f"level {cfg.get('thinking level')}, think={do_think if local else 'n/a'}, prompt {len(style)} chars")
     log("AI/ING", f"{cfg['provider']} {cfg['model']} <- {question[:30]}")
     started = time.time()
-    req = urllib.request.Request(url, data=body, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:300]
-        log("AI/ERR", f"http {exc.code}: {detail}")
-        return f"接口报错 {exc.code}：{detail}"
-    except Exception as exc:
-        log("AI/ERR", f"{type(exc).__name__}: {exc}")
-        return f"连不上模型：{exc}"
-    if cfg["provider"] == "api":
-        text = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
-    else:
+
+    data, err = None, ""
+    for attempt in (0, 1):
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            err = ""
+            break
+        except urllib.error.HTTPError as exc:
+            err = exc.read().decode("utf-8", "replace")[:300]
+            log("AI/ERR", f"http {exc.code}: {err}")
+            # 没有 thinking 能力的模型（heretic 那种）带 think=True 会 400：去掉再来一次
+            if attempt == 0 and body.get("think") and "does not support thinking" in err:
+                body["think"] = False
+                log("AI/WARN", "model has no thinking capability, retrying without think")
+                continue
+            return f"接口报错 {exc.code}：{err}"
+        except Exception as exc:
+            log("AI/ERR", f"{type(exc).__name__}: {exc}")
+            return f"连不上模型：{exc}"
+    if data is None:
+        return f"连不上模型：{err}"
+    if local:
         text = data.get("message", {}).get("content", "")
+    else:
+        text = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
     log("AI/ED", f"answered in {time.time() - started:.1f}s")
-    return (text or "（模型没给内容）").strip()
+    return strip_think((text or "（模型没给内容）").strip())
 
 
 class Worker(QThread):

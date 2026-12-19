@@ -32,6 +32,7 @@ ORDER = [
     "write-file.py",
     "clipboard.py",
     "run-command.py",
+    "screen.py",
     "surface.py",
 ]
 
@@ -133,6 +134,19 @@ def system_hint(cfg=None):
         "你能调用的工具：" + "、".join(names) + "。\n"
         "必须真的调用工具拿到内容再回答，绝不允许凭记忆编造网页或文件里的内容。"
     )
+
+
+def take_image():
+    """刚才那次调用有没有顺手留下一张图（截屏工具会留），取走就清掉。"""
+    for tool in tools():
+        grab = getattr(tool["module"], "take_image", None)
+        if grab is None:
+            continue
+        path = grab()
+        if path:
+            print(f"[TOOL] 带出一张图 {Path(path).name}")
+            return str(path)
+    return ""
 
 
 def call(name, args=None):

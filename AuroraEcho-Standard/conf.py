@@ -109,7 +109,17 @@ def _color(value):
     from PyQt6.QtGui import QColor  # 只有界面进程需要，引擎那边可以不装 Qt
 
     if isinstance(value, str):
-        return QColor(value)
+        text = value.strip()
+        # 8 位色：JSON 里按 CSS 习惯写 #RRGGBBAA，而 QColor("#AARRGGBB") 是倒着读的，
+        # 直接丢进去会把 alpha 当红色，绿开关会变成淡紫、灰轨道会变成黄。
+        if len(text) == 9 and text.startswith("#"):
+            try:
+                r, g, b = int(text[1:3], 16), int(text[3:5], 16), int(text[5:7], 16)
+                a = int(text[7:9], 16)
+                return QColor(r, g, b, a)
+            except ValueError:
+                return QColor(text)
+        return QColor(text)
     if isinstance(value, (list, tuple)) and len(value) >= 3:
         return QColor(*[int(v) for v in value[:4]])
     return value

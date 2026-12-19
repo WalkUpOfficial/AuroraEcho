@@ -11,6 +11,11 @@ import sys as _sys
 from pathlib import Path as _Path
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 import conf as _conf
+# ---- 以下是 config/params.json 的默认值；conf.apply 会用那里的真实内容覆盖
+# 只给静态检查和「配置丢了」兜底，改数值请改 config/params.json。
+CATALOG = [['qwen2.5:4b', 2.6, '轻快，日常够用'], ['qwen3:4b', 2.6, '新一点的 4B，会思考'], ['qwen2.5:7b', 4.7, '综合最稳的 7B'], ['qwen3:8b', 5.2, '当前默认，思考型'], ['deepseek-r1:8b', 5.2, '推理见长的 8B'], ['llama3.2:3b', 2.0, '最小，跑得飞快'], ['gemma3:4b', 3.3, '谷歌系，文风克制'], ['deepseek-r1:1.5b', 1.1, '应急用，显存再紧也能塞']]
+RESERVE_GB = 2.0
+
 _conf.apply(globals(), "system-info")
 
 # 模型货架：(名字, 大致体积 GB, 一句话说明)

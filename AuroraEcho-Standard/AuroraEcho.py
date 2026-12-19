@@ -31,6 +31,7 @@ from PyQt6.QtCore import (
     QEasingCurve,
     QElapsedTimer,
     QObject,
+    QPoint,
     QPointF,
     QRect,
     QRectF,
@@ -45,7 +46,6 @@ from PyQt6.QtGui import (
     QColor,
     QConicalGradient,
     QFont,
-    QImage,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -56,9 +56,12 @@ from PyQt6.QtGui import (
 from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PyQt6.QtWidgets import (
     QApplication,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -66,9 +69,80 @@ from PyQt6.QtWidgets import (
 # ---------------- 可调常量 ----------------
 # ---------------- 可调常量：全部来自 config/params.json 的 AuroraEcho 节 ----------------
 import sys as _sys
-from pathlib import Path as _Path
 _sys.path.insert(0, str(Path(__file__).resolve().parent))  # 从别处启动也能找到 conf.py
 import conf as _conf
+# ---- 以下是 config/params.json 的默认值；conf.apply 会用那里的真实内容覆盖
+# 只给静态检查和「配置丢了」兜底，改数值请改 config/params.json。
+ANIM_HZ = 240
+ANIM_TICK_MS = 5
+OPACITY_TICK_MS = 10  # 透明度动画自己慢一点：改窗口 alpha 要整窗重合成
+ANSWER_BASE_MS = 2400
+ANSWER_MAX_MS = 12000
+ANSWER_TAIL_MS = 900
+ANSWER_PER_CHAR_MS = 45
+ANSWER_PT = 10  # 小窗答案字号；外观页能直接改，这里只是默认值
+ANSWER_PT_MIN = 8
+ANSWER_PT_MAX = 28
+ANSWER_PAD = 12  # 小窗答案框左右内边距
+ANSWER_PAD_Y = 8  # 上下内边距，比左右窄一点，四行字正好不挤
+ANSWER_MIN_H = 46  # 再矮就只剩一行，撑开到这个高度起
+ANSWER_MAX_H = 170  # 撑到这么高就不长了，多的部分出滚动条
+BOARD_OPACITY = 0.5
+BOARD_FADE_MS = 180
+BOARD_EXPAND_MS = 560
+BOARD_SETTLE_MS = 220
+BOARD_COLLAPSE_MS = 320
+BOARD_TICK_MS = 8  # 一帧 8ms（125 帧/秒）：单帧绘制要 4~6ms，再快就只能丢帧，看着才卡
+BOARD_W_RATIO = 1.0
+BOARD_H_RATIO = 1.0
+BOARD_MAX_W = 0
+BOARD_MAX_H = 0
+BOARD_TEXT_MAX_W = 0  # 0 = 不封顶，正文栏吃满整屏；填像素值才收窄
+BOARD_SIDE_MS = 64  # 正文栏离屏幕左右各留多少
+BOARD_GAP_MS = 22  # 标题与正文之间、正文与按钮之间各留多少
+BOARD_BOTTOM_MS = 36  # 按钮离屏幕底边的距离
+BOARD_TITLE_PT = 36
+BOARD_TITLE_SPACING = 12.0
+BOARD_BODY_PT = 15  # 正文栏铺满整屏了，字号跟着抬一档，不然大片空白
+BOARD_BTN_H = 34
+BOARD_BTN_W = 104
+LONG_ANSWER_CHARS = 180
+MAX_ANSWER_CHARS = 80  # 标准版回答上限：超过就砍，80 字之外不给
+COLOR_DIM = '#8FA0BC'
+COLOR_READY = '#7CF7D0'
+COLOR_TEXT = '#E6EEFF'
+COLOR_WARN = '#F0B36B'
+CORNER = 20
+ENTRANCE_SCALE = 0.96
+FADE_IN_MS = 420
+FADE_MS = 600
+FADE_OUT_MS = 320
+GREEN_CORE = QColor('#4AE38A')
+HIDE_DELAY_MS = 500
+INPUT_H = 38
+LOADING_OPACITY = 0.5
+MODEL = 'qwen3:8b'
+ORB_BLADES = 14
+ORB_CORE = 0.26
+ORB_HALO = 1.16
+ORB_LEVEL_TAU = 0.16
+VIDEO_WIDTH = 800
+VIDEO_FPS = 24
+VIDEO_FRAME_GAP_MS = 33
+VIDEO_CRF = 30
+VIDEO_MAX_PIXELS = 1300000
+ORB_TICK_MS = 10
+PEACH_CORE = QColor('#FFD8E3')
+REST_OPACITY = 1.0
+SPEECH_POLL_MS = 120
+START_HOLD_MS = 1000
+STATUS_PT = 13
+WARM_PROMPT = '你好！请说中文！'
+SPEECH_WARM_MS = 5000
+WAVE_CORE = QColor('#96E9FF')
+WINDOW_HEIGHT = 500
+WINDOW_WIDTH = 800
+
 _conf.apply(globals(), "AuroraEcho")
 # 出场时从 96% 长到 100%，像 Windows 开窗那一下；只在这一段里缩放，之后不再动
 
@@ -181,7 +255,7 @@ class Motion(QObject):
       3. on_frame 收到的已经是缓动后的值，调用方拿到就用。
     """
 
-    def __init__(self, parent, on_frame, duration, curve=QEasingCurve.Type.Linear, on_done=None):
+    def __init__(self, parent, on_frame, duration, curve=QEasingCurve.Type.Linear, on_done=None, tick_ms=None):
         super().__init__(parent)
         self._on_frame = on_frame
         self._on_done = on_done
@@ -190,7 +264,7 @@ class Motion(QObject):
         self._clock = QElapsedTimer()
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self._timer.setInterval(ANIM_TICK_MS)
+        self._timer.setInterval(int(tick_ms or ANIM_TICK_MS))
         self._timer.timeout.connect(self._tick)
 
     def start(self):
@@ -484,13 +558,97 @@ def blade(painter, center, angle, inner, length, width):
     painter.restore()
 
 
+_I18N = None
+
+
 def _theme_label(name):
     """主题名按界面语言显示：日志里要英文，配置里存的是中文名。"""
+    global _I18N
     try:
-        import i18n
-        return i18n.ui(name)
+        if _I18N is None:
+            _I18N = load_module(APP_DIR / "API-Engines" / "i18n.py", "ae_i18n")
+        return _I18N.ui(name)
     except Exception:
         return name
+
+
+VIDEO_CACHE = APP_DIR / "config" / "video-cache"
+
+
+def video_info(path):
+    """用 av 读一眼视频参数；没装 av 或读不出来就返回 None，不算错。"""
+    try:
+        import av
+    except Exception:
+        print("[THEME] 没装 av，读不了视频参数")
+        return None
+    try:
+        with av.open(str(path)) as box:
+            stream = box.streams.video[0]
+            fps = float(stream.average_rate or 0) or 0.0
+            return stream.codec_context.width, stream.codec_context.height, fps
+    except Exception as exc:
+        print(f"[THEME] 读视频参数失败：{type(exc).__name__} {exc}")
+        return None
+
+
+def build_proxy(path):
+    """把大视频压成小样：4K/240fps 直接塞给播放器，整台机器都会被拖住。
+
+    只解到 VIDEO_FPS 帧、缩到 VIDEO_WIDTH 宽，压进 config/video-cache/。
+    小样按「文件名 + 大小 + 修改时间」命名，换片自然换名，旧的自然失效。
+    """
+    import av
+
+    src = Path(path)
+    stamp = src.stat()
+    VIDEO_CACHE.mkdir(parents=True, exist_ok=True)
+    out = VIDEO_CACHE / f"{src.stem}-{stamp.st_size}-{int(stamp.st_mtime)}.mp4"
+    if out.exists() and out.stat().st_size > 0:
+        print(f"[THEME] 命中小样 {out.name}")
+        return out
+
+    print(f"[THEME] 开始压小样 {src.name}")
+    with av.open(str(src)) as box, av.open(str(out), "w") as dst:
+        vin = box.streams.video[0] 
+        w, h = vin.codec_context.width, vin.codec_context.height
+        scale = min(1.0, VIDEO_WIDTH / max(1, w))
+        tw, th = max(2, int(w * scale) // 2 * 2), max(2, int(h * scale) // 2 * 2)
+        rate = float(vin.average_rate or VIDEO_FPS) or float(VIDEO_FPS)
+        step = max(1, int(round(rate / VIDEO_FPS)))
+        vout = dst.add_stream("libx264", rate=VIDEO_FPS)
+        vout.width, vout.height = tw, th
+        vout.pix_fmt = "yuv420p"
+        vout.options = {"crf": str(VIDEO_CRF), "preset": "veryfast"}
+        for i, frame in enumerate(box.decode(vin)):
+            if i % step:
+                continue
+            for packet in vout.encode(frame.reformat(width=tw, height=th)):
+                dst.mux(packet)
+        for packet in vout.encode():
+            dst.mux(packet)
+    print(f"[THEME] 小样好了 {out.name} {out.stat().st_size} 字节")
+    return out
+
+
+class VideoThread(QThread):
+    """压小样放后台：4K 十几秒的片子要在界面线程里压，窗口会假死。"""
+
+    ready = pyqtSignal(str)
+    failed = pyqtSignal(str)
+
+    def __init__(self, path, parent=None):
+        super().__init__(parent)
+        self._path = path
+
+    def run(self):
+        try:
+            print(f"[THEME] 后台压小样 {Path(self._path).name}")
+            out = build_proxy(self._path)
+            self.ready.emit(str(out) if out else "")
+        except Exception as exc:
+            print(f"[THEME] 压小样失败：{type(exc).__name__} {exc}")
+            self.failed.emit(str(exc))
 
 
 class OrbView(QWidget):
@@ -515,6 +673,8 @@ class OrbView(QWidget):
         self._frame = None  # 自定义 MP4 当前的画面
         self._player = None
         self._video_note = ""
+        self._frame_at = 0.0  # 上一帧转成图片的时刻，用来限帧
+        self._video_thread = None
         self._falling = [
             {
                 "x": (i * 0.37) % 1.0,
@@ -544,16 +704,31 @@ class OrbView(QWidget):
         self._theme = name or "默认"
         if self._theme == "自定义 MP4":
             self._load_video(video)
-        elif self._player is not None:
-            self._player.stop()
-            self._player = None
-            self._frame = None
+        else:
+            self._video_stop()
+            self._video_note = ""
         self.update()
 
-    def _load_video(self, path):
-        """视频只当背景，不吃声音；文件没了就退回一张提示卡，不空着。"""
-        print(f"[THEME] 加载背景视频 {path}")
+    def _video_stop(self):
+        """停掉手上的播放器并放掉：不这么做，切一次主题就多一个解码器在抢 CPU。"""
+        if self._player is not None:
+            print("[THEME] 停掉上一个背景视频")
+            try:
+                self._player.stop()
+            except Exception:
+                pass
+            try:
+                self._player.setVideoSink(None)
+            except Exception:
+                pass
+            self._player.deleteLater()
+            self._player = None
         self._frame = None
+
+    def _load_video(self, path):
+        """视频只当背景，不吃声音；文件没了、机器带不动就退回一张提示卡。"""
+        print(f"[THEME] 加载背景视频 {path}")
+        self._video_stop()
         if not path:
             self._video_note = "还没选视频：设置 → 外观 → 选择视频"
             return
@@ -561,6 +736,47 @@ class OrbView(QWidget):
             self._video_note = "视频文件找不到了"
             return
         self._video_note = ""
+
+        info = video_info(path)
+        if info is not None:
+            w, h, fps = info
+            heavy = w * h > VIDEO_MAX_PIXELS or fps > VIDEO_FPS + 6
+        else:
+            # 读不出参数（没装 av）：按体积粗判，太大就先压再播
+            heavy = Path(path).stat().st_size > 12 * 1024 * 1024
+        print(f"[THEME] 视频参数 {info}, 需要压小样={heavy}")
+
+        if not heavy:
+            self._play_video(path)
+            return
+
+        self._video_note = "正在把大视频压成小样，等几秒…"
+        self.update()
+        if self._video_thread is not None and self._video_thread.isRunning():
+            return
+        self._video_thread = VideoThread(path, self)
+        self._video_thread.ready.connect(self._on_video_ready)
+        self._video_thread.failed.connect(self._on_video_failed)
+        self._video_thread.start()
+
+    def _on_video_ready(self, path):
+        if not path:
+            self._on_video_failed("压出来的小样是空的")
+            return
+        if self._theme != "自定义 MP4":
+            return  # 压的过程中已经换主题了，这份小样不用了
+        print(f"[THEME] 用小样播放 {path}")
+        self._video_note = ""
+        self._play_video(path)
+
+    def _on_video_failed(self, why):
+        print(f"[THEME] 视频用不了：{why}")
+        self._video_note = "这个视频太大或压不出来，换个小一点的"
+        self.update()
+
+    def _play_video(self, path):
+        """真起播放器：静音、循环、只留画面。"""
+        print(f"[THEME] 播放背景视频 {Path(path).name}")
         player = QMediaPlayer(self)
         audio = QAudioOutput(self)
         audio.setMuted(True)  # 背景视频不发声，声音只留给唤醒和回答
@@ -569,14 +785,25 @@ class OrbView(QWidget):
         player.setVideoSink(sink)
         sink.videoFrameChanged.connect(self._on_frame)
         player.setLoops(QMediaPlayer.Loops.Infinite)
-        player.setSource(QUrl.fromLocalFile(path))
+        player.setSource(QUrl.fromLocalFile(str(path)))
         player.play()
         self._player = player
 
     def _on_frame(self, frame):
-        if frame is not None and frame.isValid():
-            self._frame = frame.toImage()
-            self.update()
+        """背景只当画，不追求帧率：4K/240fps 每帧都转图片会把 CPU 顶满。"""
+        if frame is None or not frame.isValid():
+            return
+        now = time.perf_counter()
+        if (now - self._frame_at) * 1000 < VIDEO_FRAME_GAP_MS:
+            return
+        self._frame_at = now
+        image = frame.toImage()
+        if image.width() > VIDEO_WIDTH:
+            image = image.scaledToWidth(
+                VIDEO_WIDTH, Qt.TransformationMode.SmoothTransformation
+            )
+        self._frame = image
+        self.update()
 
     # ---------------- 时钟 ----------------
     def _tick(self):
@@ -759,13 +986,18 @@ class OrbView(QWidget):
 
 
 class CloseButton(QWidget):
-    """自绘的关闭叉：不依赖字体里的 ✕ 字形，悬停/按下自己描。"""
+    """自绘的关闭叉：不依赖字体里的 ✕ 字形，悬停/按下自己描。
 
-    def __init__(self, parent=None, size=28):
+    点下去只发 clicked 信号，不直接关窗口——收起还是停止思考，由窗口决定。
+    """
+
+    clicked = pyqtSignal()
+
+    def __init__(self, parent=None, size=28, tip="停止"):
         super().__init__(parent)
         self.setFixedSize(size, size)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("关闭")
+        self.setToolTip(tip)
         self._hover = False
         self._pressed = False
 
@@ -787,7 +1019,8 @@ class CloseButton(QWidget):
         if event.button() == Qt.MouseButton.LeftButton and self._pressed:
             self._pressed = False
             self.update()
-            self.window().close()
+            print("[UI] 叉被按下")
+            self.clicked.emit()
 
     def paintEvent(self, _event):
         painter = QPainter(self)
@@ -815,6 +1048,242 @@ class CloseButton(QWidget):
             QPointF(center.x() - arm, center.y() + arm),
         )
         painter.end()
+
+
+def _plain_markup(text):
+    """看板里的字先用这个洗一遍：Markdown 记号去掉，留干净的正文。
+
+    只洗记号不动内容：代码块留着（只是把 ``` 那几行去掉），
+    列表的 - 换成 ·，标题的 # 去掉，链接只留文字。
+    """
+    body = str(text or "")
+    body = re.sub(r"^\s{0,3}#{1,6}\s*", "", body, flags=re.M)
+    body = re.sub(r"^\s{0,3}[-*+]\s+", "· ", body, flags=re.M)
+    body = re.sub(r"```[A-Za-z0-9_+.-]*\n?", "", body)
+    body = re.sub(r"`([^`]*)`", r"\1", body)
+    body = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", body)
+    body = re.sub(r"\[([^\]]*)\]\(([^)]*)\)", r"\1", body)
+    body = body.replace("**", "").replace("__", "").replace("~~", "")
+    body = re.sub(r"\n{3,}", "\n\n", body)
+    return body.strip()
+
+
+class WrapLabel(QLabel):
+    """会按给定宽度回算自己该多高的标签。
+
+    QLabel 自带的 heightForWidth 在这套无边框透明窗口里靠不住（量出来的行数
+    常常偏少一行），干脆自己用 fontMetrics 量一遍。答案框要不要长滚动条，全靠这个数。
+    """
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.setWordWrap(True)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+
+    def height_for(self, width):
+        """这段字在 width 宽度下排出来有多高。"""
+        if width <= 0:
+            return 0
+        rect = self.fontMetrics().boundingRect(
+            QRect(0, 0, int(width), 100000), int(Qt.TextFlag.TextWordWrap), self.text()
+        )
+        return max(rect.height(), self.fontMetrics().lineSpacing())
+
+
+class AnswerBox(QScrollArea):
+    """小窗里那块回答：字多了自己长高，长到顶就出滚动条。
+
+    以前是一个裸 QLabel，高度锁死 96 像素：字一多后半段直接被裁掉，
+    既看不到也滚不动（用户就是被这个坑到的）。现在套一层滚动区，
+    底色和圆角照旧，右边给一条细滚动条，字号还能从外观页调。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setWidgetResizable(False)  # 宽度高度都自己算，交给 Qt 反而算不准
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setStyleSheet(
+            "QScrollArea{background:rgba(255,255,255,10);border:none;border-radius:10px;}"
+            "QScrollArea>QWidget>QWidget{background:transparent;}"
+            "QScrollBar:vertical{width:8px;background:transparent;margin:6px 2px;}"
+            "QScrollBar::handle:vertical{background:rgba(124,247,208,90);border-radius:4px;}"
+            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}"
+        )
+        self._label = WrapLabel("", self)
+        # 内边距走 contentsMargins：字不贴着框边，滚动条也不压字
+        self._label.setContentsMargins(ANSWER_PAD, ANSWER_PAD_Y, ANSWER_PAD, ANSWER_PAD_Y)
+        self.setWidget(self._label)
+        self._pt = ANSWER_PT
+        self._fitting = False
+        self.apply_font(ANSWER_PT)
+
+    def apply_font(self, pt):
+        """换字号：宽度不变、字变大，行数跟着变，量一遍高度重新排。"""
+        self._pt = int(pt)
+        self._label.setStyleSheet(
+            f"color:#DCE7F2;font-size:{self._pt}pt;background:transparent;"
+        )
+        self._fit()
+
+    def setText(self, text):
+        self._label.setText(text)
+        self._fit()
+        self.verticalScrollBar().setValue(0)  # 新答案从头看，别停在上一条的位置
+
+    def text(self):
+        return self._label.text()
+
+    def _fit(self):
+        """量一次内容高度：短的贴着内容，长到 ANSWER_MAX_H 就停下，多出来靠滚。"""
+        if self._fitting:
+            return
+        self._fitting = True
+        try:
+            width = max(120, self.viewport().width() - ANSWER_PAD * 2)
+            self._label.setFixedWidth(width)
+            need = self._label.height_for(width) + ANSWER_PAD_Y * 2
+            box = min(max(need, ANSWER_MIN_H), ANSWER_MAX_H)
+            self.setFixedHeight(box)
+            self._label.setFixedHeight(max(need, box))
+        finally:
+            self._fitting = False
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+
+class AnswerBoard(QWidget):
+    """长回答的看板：大标题 + 可滚动的正文 + 右下角三个操作 + 右上角叉。
+
+    自己不画背景——底下的主窗口已经把渐变底色画好了，
+    这里只摆内容，窗口一放大，字就铺在整块玻璃上。
+    """
+
+    done = pyqtSignal()  # 完成：收起并结束
+    replay = pyqtSignal()  # 播放语音：重念一遍
+    cancel = pyqtSignal()  # 取消：停嘴、收起
+
+    def __init__(self, parent, text, title="Aurora Echo", body_pt=None):
+        super().__init__(parent)
+        print("[BOARD] 搭看板")
+        self.setAutoFillBackground(False)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(40, 24, 40, 0)
+        top.addStretch(1)
+        self._close = CloseButton(self)
+        self._close.clicked.connect(self.cancel.emit)
+        top.addWidget(self._close)
+        root.addLayout(top)
+        root.addSpacing(12)
+
+        # 正文栏要"最大"：默认吃满整屏，只按 BOARD_SIDE_MS 在两边留一条缝，
+        # 上离标题、下离按钮都按 BOARD_GAP_MS 让开。想收窄就把 BOARD_TEXT_MAX_W 填成像素值。
+        inner = QWidget(self)
+        if BOARD_TEXT_MAX_W > 0:
+            inner.setMaximumWidth(BOARD_TEXT_MAX_W)
+            print(f"[BOARD] 正文栏封顶 {BOARD_TEXT_MAX_W}")
+        col = QVBoxLayout(inner)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(0)
+
+        head = QLabel(title, inner)
+        head_font = QFont("Segoe UI", BOARD_TITLE_PT, QFont.Weight.Light)
+        head_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, BOARD_TITLE_SPACING)
+        head.setFont(head_font)
+        head.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        head.setStyleSheet(f"color:{COLOR_TEXT};")
+        col.addWidget(head)
+        col.addSpacing(BOARD_GAP_MS)
+
+        # 正文用 QLabel 套滚动区，不用 QTextEdit：
+        # QTextEdit 在这套无边框透明窗口里量汉字宽度会失准，字挤成一坨；
+        # QLabel 走的是同一套绘制路径，标题能画正，它也能。
+        area = QScrollArea(inner)
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        area.setStyleSheet(
+            "QScrollArea{background:rgba(255,255,255,16);"
+            "border:1px solid rgba(255,255,255,32);border-radius:12px;}"
+            "QScrollArea>QWidget>QWidget{background:transparent;}"
+            "QScrollBar:vertical{width:8px;background:transparent;margin:6px 2px;}"
+            "QScrollBar::handle:vertical{background:rgba(124,247,208,90);border-radius:4px;}"
+            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}"
+        )
+        self._body = QLabel(text, area)
+        self._body.setWordWrap(True)
+        self._body.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        body_font = QFont("Microsoft YaHei UI", int(body_pt or BOARD_BODY_PT))
+        self._body.setFont(body_font)
+        # 这里只走纯文本：这套无边框透明窗口里，富文本排版量汉字宽度会失准，
+        # 字会挤成一坨。Markdown 记号先用 _plain_markup() 洗掉，读起来一样清楚。
+        self._body.setText(_plain_markup(text))
+        self._body.setStyleSheet(
+            "color:#DCE7F2;background:transparent;padding:16px 20px;"
+        )
+        area.setWidget(self._body)
+        print(f"[BOARD] 正文落地，{len(text)} 字")
+        col.addWidget(area, 1)
+        col.addSpacing(BOARD_GAP_MS)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
+        row.addStretch(1)
+        for label, signal, accent in (
+            ("取消", self.cancel, False),
+            ("播放语音", self.replay, False),
+            ("完成", self.done, True),
+        ):
+            btn = QPushButton(label, inner)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedHeight(BOARD_BTN_H)
+            btn.setMinimumWidth(BOARD_BTN_W)
+            if accent:
+                btn.setStyleSheet(
+                    "QPushButton{color:#08210F;background:rgba(124,247,208,215);"
+                    "border:none;border-radius:10px;font-size:10pt;}"
+                    "QPushButton:hover{background:rgba(124,247,208,245);}"
+                )
+            else:
+                btn.setStyleSheet(
+                    "QPushButton{color:#DCE7F2;background:rgba(255,255,255,16);"
+                    "border:1px solid rgba(255,255,255,40);border-radius:10px;"
+                    "font-size:10pt;}"
+                    "QPushButton:hover{background:rgba(255,255,255,34);}"
+                )
+            btn.clicked.connect(signal.emit)
+            row.addWidget(btn)
+        col.addLayout(row)
+
+        wrap = QHBoxLayout()
+        wrap.setContentsMargins(BOARD_SIDE_MS, 0, BOARD_SIDE_MS, BOARD_BOTTOM_MS)
+        wrap.addWidget(inner, 1)
+        root.addLayout(wrap, 1)
+
+    def set_body_pt(self, pt):
+        """看板开着的时候改字号：正文立刻跟着变，滚动位置不动。"""
+        pt = int(pt)
+        self._body.setFont(QFont("Microsoft YaHei UI", pt))
+        print(f"[BOARD] 正文 {pt}pt")
+
+    def keyPressEvent(self, event):
+        """看板里按 Esc 等于取消：全屏状态下没有别的出口。"""
+        if event.key() == Qt.Key.Key_Escape:
+            print("[BOARD] Esc 取消")
+            self.cancel.emit()
+            return
+        super().keyPressEvent(event)
 
 
 def make_tray_pixmap():
@@ -896,23 +1365,56 @@ class AskThread(QThread):
 
 
 class SpeechThread(QThread):
-    """把回答送去 Edge TTS 合成：要联网，几百毫秒到几秒，不能堵界面。"""
+    """把回答拆成句子一句一句合成：第一句好了就先播，后面边播边合成。
 
-    ready = pyqtSignal(str)  # 合成好的 mp3 路径
-    failed = pyqtSignal(str)
+    整段一起合成的话，279 字要等好几秒才有声音；拆开之后第一句通常一秒内就能开口。
+    合成顺序和播放顺序一致，靠 ready 信号按顺序丢给界面排队。
+    """
 
-    def __init__(self, parent, tts, text, voice):
+    ready = pyqtSignal(str)  # 一句合成好了（mp3 / wav 路径）
+    failed = pyqtSignal(str)  # 一句都没成就整条放弃，交给上层降级
+    done = pyqtSignal()  # 全部句子都合完了
+
+    def __init__(self, parent, tts, parts, voice, kind="edge"):
         super().__init__(parent)
         self._tts = tts
-        self._text = text
+        self._parts = list(parts)
         self._voice = voice
+        self._kind = kind
+        self._alive = True
+        self._sent = 0
+
+    def stop(self):
+        """被打断了：下一句合成前就退出，已经出来的文件由界面负责删。"""
+        print("[TTS] 流水线收到停止指令")
+        self._alive = False
 
     def run(self):
-        print("[TTS] 朗读线程开始")
-        try:
-            self.ready.emit(self._tts.synth_edge(self._text, self._voice))
-        except Exception as exc:
-            self.failed.emit(str(exc))
+        print(f"[TTS] 流水线开跑（{self._kind}），{len(self._parts)} 句")
+        for index, part in enumerate(self._parts, 1):
+            if not self._alive:
+                print(f"[TTS] 第 {index} 句前被打断，收工")
+                return
+            try:
+                path = self._tts.synth_edge(part, self._voice)
+            except Exception as exc:
+                print(f"[TTS] 第 {index} 句没合成出来：{exc}")
+                if not self._sent:
+                    self.failed.emit(str(exc))  # 第一句就废，整条换嗓子
+                    return
+                continue  # 后面某句废了，跳过接着念
+            if not self._alive:
+                print(f"[TTS] 第 {index} 句合成完但已被打断，丢掉")
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+                return
+            self._sent += 1
+            print(f"[TTS] 第 {index} 句就绪，交给播放队列")
+            self.ready.emit(path)
+        print("[TTS] 流水线全部合成完")
+        self.done.emit()
 
 
 class LoadingThread(QThread):
@@ -1067,6 +1569,7 @@ class AuroraEchoWindow(QWidget):
         self._drag_origin = None
         self._loading_done = False
         self._hidden = False
+        self._pinned = False  # 快捷键叫出来的窗口钉住，答完不收；唤醒词叫出来的才自动收
         self._tray_ready = False
         self._opacity_armed = False  # 开场那一秒是否已经开始数
 
@@ -1095,16 +1598,38 @@ class AuroraEchoWindow(QWidget):
         self._speech_proc = None
         self._speech_text = ""
         self._speech_file = ""
+        self._speech_busy = False  # 正在念：这期间不许收窗口，不然话还没念完人就没了
+        self._play_queue = []  # 已合成好、排队等着播的句子路径
+        self._speech_synth_done = True  # 流水线全合完了没
+        self._hide_wanted = None  # 想收窗口，但被朗读挡住了，等念完补上
         self._voice_player = QMediaPlayer(self)
         self._voice_out = QAudioOutput(self)
         self._voice_out.setVolume(0.9)
         self._voice_player.setAudioOutput(self._voice_out)
         self._voice_player.mediaStatusChanged.connect(self._on_speech_status)
+        self._voice_player.errorOccurred.connect(self._on_speech_error)
+
+        # 盯系统嗓子那个进程：Popen 没有 Qt 的 finished 信号，只能轮询 poll()
+        self._speech_timer = QTimer(self)
+        self._speech_timer.setInterval(SPEECH_POLL_MS)
+        self._speech_timer.timeout.connect(self._poll_speech_proc)
 
         # 答完自动收窗口的计时器：每次提问/打字/鼠标进来都要掐掉重排
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self._auto_hide)
+
+        # 长回答看板：展开时窗口变大、圆角推平，收起再还原
+        self._board = None
+        self._board_text = ""
+        self._board_anim = None
+        self._board_rect = None  # 看板到位后的绝对矩形，挪动时按它拉回来
+        self._board_anim_running = False  # 放大动画在跑的时候别插手中途的位置
+        self._board_snap_lock = False  # 自己 setGeometry 会触发 moveEvent，加锁防递归
+        self._board_hidden = []  # 看板展开时被藏起来的控件和它们原来的可见状态
+        self._corner = float(CORNER)  # 当前圆角，平时就是 CORNER，展开时推到 0
+        self._compact_widgets = []  # 看板展开时要让位的那些小控件
+        self._cancelled = False  # 刚被"停止"过：迟到的回答别再贴出来
 
         self._build()
         self._center_on_screen()
@@ -1113,6 +1638,7 @@ class AuroraEchoWindow(QWidget):
         self._start_hotkeys()
         self._watch_config()
         self._start_loading()
+        QTimer.singleShot(SPEECH_WARM_MS, self._warm_speech)  # 启动完悄悄把本地嗓子点着
 
     # ---------------- 界面 ----------------
     def _build(self):
@@ -1124,7 +1650,10 @@ class AuroraEchoWindow(QWidget):
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.addStretch(1)
-        top.addWidget(CloseButton(self))
+        # 这个叉不再关程序：只把正在想的、正在听的那件事停下来
+        self._close_btn = CloseButton(self, tip="停止思考 / 停止录音")
+        self._close_btn.clicked.connect(self._cancel_current)
+        top.addWidget(self._close_btn)
         root.addLayout(top)
 
         root.addStretch(2)
@@ -1136,6 +1665,7 @@ class AuroraEchoWindow(QWidget):
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title.setStyleSheet("color:" + COLOR_TEXT + ";")
         root.addWidget(title)
+        self._title = title  # 看板展开时要把这行小标题一起收起来
 
         # 中间那个圆：声音一进来就蠕动，占掉中间所有空余高度
         self._orb = OrbView(self, self._cfg)
@@ -1156,15 +1686,9 @@ class AuroraEchoWindow(QWidget):
         row.addStretch(1)
         root.addLayout(row)
 
-        # 回答那块：平时高度 0，答完才撑开，不占位置
-        self._answer = QLabel("", self)
-        self._answer.setWordWrap(True)
-        self._answer.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        self._answer.setStyleSheet(
-            "color:#DCE7F2;font-size:10pt;"
-            "background:rgba(255,255,255,10);border-radius:10px;padding:8px 12px;"
-        )
-        self._answer.setMaximumHeight(96)
+        # 回答那块：平时高度 0，答完才撑开，不占位置。
+        # 里面是个滚动区——字多了能滚，字号能在外观页里调（见 _apply_fonts）。
+        self._answer = AnswerBox(self)
         self._answer.hide()
         root.addSpacing(10)
         root.addWidget(self._answer)
@@ -1181,6 +1705,16 @@ class AuroraEchoWindow(QWidget):
         root.addWidget(self._input)
 
         root.addStretch(1)
+
+        # 看板一展开，这一堆小控件全让位，只留一张大纸
+        self._compact_widgets = [
+            self._title,
+            self._orb,
+            self._label,
+            self._ring,
+            self._answer,
+            self._input,
+        ]
 
     # ---------------- 开场动效 ----------------
     def _animate_opacity(self, start, end, duration, on_finished=None):
@@ -1200,6 +1734,7 @@ class AuroraEchoWindow(QWidget):
             duration,
             QEasingCurve.Type.OutCubic,
             on_finished,
+            tick_ms=OPACITY_TICK_MS,  # 改一次窗口透明度整窗要重合成，10ms 一跳够顺也不把 DWM 拖死
         ).start()
 
     def _fade_to_rest(self):
@@ -1333,6 +1868,7 @@ class AuroraEchoWindow(QWidget):
         self._cfg_timer.setInterval(2000)
         self._cfg_timer.timeout.connect(self._poll_config)
         self._cfg_timer.start()
+        self._apply_fonts()  # 开机先按配置排一遍字号
 
     @staticmethod
     def _config_stamp():
@@ -1354,6 +1890,7 @@ class AuroraEchoWindow(QWidget):
         self._cfg.update(fresh)
         if theme_changed:
             self._orb.load_theme(self._cfg["theme"], self._cfg.get("theme video") or "")
+        self._apply_fonts()
         self._start_hotkeys()
 
     # ---------------- 快捷键 ----------------
@@ -1392,6 +1929,8 @@ class AuroraEchoWindow(QWidget):
     def _on_hotkey(self):
         """按下快捷键：当作"叫了一声"——响一下、把窗口叫出来、下一句直接当问题。"""
         print("[KEY] 快捷键按下，把窗口叫出来")
+        self._pinned = True  # 手动按出来的，就是要看要打字，答完别自己收
+        print("[UI] 窗口钉住：这一轮不自动收起")
         self._cancel_auto_hide()
         self._set_status("我在听…", COLOR_READY)
         self._ring.spin()
@@ -1400,7 +1939,8 @@ class AuroraEchoWindow(QWidget):
             play_sound("wake.mp3")
         if self._ear is not None:
             self._ear.expect_command()
-        self._show_from_tray()
+        if not self._voice_only():
+            self._show_from_tray()
 
     def _on_hotkey_failed(self, spec):
         """注册不上就别装作没事：把原因摆到窗口上，不然只会觉得"按了没反应"。"""
@@ -1608,16 +2148,21 @@ class AuroraEchoWindow(QWidget):
         self._ring.spin()
         self._answer.hide()
 
+    def _voice_only(self):
+        """问答时不显示窗口：响一声、直接答、直接念，界面一点都不弹。"""
+        return bool(self._cfg.get("voice only", False))
+
     def _on_woke(self):
         """听见「你好极光」：响一声，把窗口叫出来，然后等那一句。"""
         print("[WAKE] 听到唤醒词")
+        self._pinned = False  # 喊一声叫出来的，答完该收就收
         if self._cfg.get("wake sound") and self._cfg.get("wake chime"):
             play_sound("wake.mp3")
         self._cancel_auto_hide()
         self._set_status("我在听…", COLOR_READY)
         self._ring.spin()  # 一圈光转起来，比四个字更能说明"我在听"
         self._answer.hide()
-        if self._cfg.get("wake popup"):
+        if self._cfg.get("wake popup") and not self._voice_only():
             self._show_from_tray()
 
     def _on_heard(self, text):
@@ -1642,6 +2187,8 @@ class AuroraEchoWindow(QWidget):
             return
         self._cancel_auto_hide()
         self._stop_speech()  # 新问题来了，上一句别念了
+        self._board_force_close()  # 看板还开着就先拆掉，别让新问题藏在下面
+        self._cancelled = False  # 新的一句开始，把上一句的"停止"状态清掉
         self._label.setText(f"「{text}」")
         print(f"[UI] 收到一句：{text[:60]}")
         if self._run_local(text):
@@ -1675,6 +2222,26 @@ class AuroraEchoWindow(QWidget):
         self._label.setText(text)
         self._label.setStyleSheet("color:" + color + f";font-size:{STATUS_PT}pt;")
 
+    def _font_pt(self, key, fallback):
+        """读用户设的字号：不是数、超出范围的都退回默认，别让界面炸掉。"""
+        try:
+            return max(ANSWER_PT_MIN, min(ANSWER_PT_MAX, int(self._cfg.get(key, fallback))))
+        except (TypeError, ValueError):
+            return fallback
+
+    def _apply_fonts(self):
+        """按配置把小窗和看板的字号重设一遍。
+
+        设置窗是另一个进程，它写盘之后这边 _poll_config 两秒内会跟上来，
+        所以外观页里拖完不用重启，窗口下一句回答就是新字号。
+        """
+        answer_pt = self._font_pt("answer pt", ANSWER_PT)
+        board_pt = self._font_pt("board pt", BOARD_BODY_PT)
+        self._answer.apply_font(answer_pt)
+        if self._board is not None:
+            self._board.set_body_pt(board_pt)
+        print(f"[UI] 字号：{answer_pt}pt / {board_pt}pt")
+
     def _show_answer(self, text):
         """答完：把回答铺在下边，圆环补成整圈，然后按字数留一会儿再收窗口。
 
@@ -1682,15 +2249,27 @@ class AuroraEchoWindow(QWidget):
         """
         print(f"[UI] 显示回答 {len(text)} 字")
         body = (text or "").strip() or "（没有回答）"
+        if len(body) > MAX_ANSWER_CHARS:
+            # 标准版只留短答：超出的部分直接砍掉，别让一句回答滚成小作文
+            print(f"[UI] 回答超过 {MAX_ANSWER_CHARS} 字，砍到上限")
+            body = body[:MAX_ANSWER_CHARS].rstrip() + "…"
         if self._quitting:
             return  # 已经在退了，迟到的回答别再往界面上贴
+        if self._cancelled:
+            self._cancelled = False
+            print("[UI] 这句刚被停止过，迟到的回答丢掉")
+            return
         self._answer.setText(body)
         self._answer.show()
         self._ring.complete()
         print(f"[AI] 回答落地，{len(body)} 字")
         self._set_status(self._cfg["loaded label"], COLOR_READY)
+        self._speak(body)  # 先开口：_arm_auto_hide 看到在念就会往后压
+        if len(body) >= LONG_ANSWER_CHARS and not self._voice_only() and self.isVisible():
+            print(f"[BOARD] 超过 {LONG_ANSWER_CHARS} 字，摊成全屏看板")
+            self._expand_board(body)  # 看板开着的时候不排自动收起
+            return
         self._arm_auto_hide(body)
-        self._speak(body)
 
     # ---------------- 朗读 ----------------
     def _tts_module(self):
@@ -1704,8 +2283,25 @@ class AuroraEchoWindow(QWidget):
         return self._tts
 
     def _stop_speech(self):
-        """打断上一句：系统嗓子就掐进程，Edge 就停播放并删掉临时 mp3。"""
+        """打断上一句：掐合成流水线、清播放队列、掐进程、删临时音频。"""
         print("[TTS] 停止朗读")
+        self._speech_busy = False
+        self._speech_timer.stop()  # 旧进程要掐了，别再盯它
+        self._speech_synth_done = True  # 旧的流水线作废，别让回调以为还在合
+        if self._speech is not None:
+            try:
+                self._speech.stop()
+            except Exception:
+                pass
+            self._speech = None
+        if self._play_queue:
+            print(f"[TTS] 扔掉排队的 {len(self._play_queue)} 句")
+            for path in self._play_queue:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            self._play_queue.clear()
         if self._speech_proc is not None:
             try:
                 self._speech_proc.terminate()
@@ -1717,6 +2313,38 @@ class AuroraEchoWindow(QWidget):
         except Exception:
             pass
         self._release_speech_file()
+
+    def _warm_speech(self):
+        """标准版只用线上嗓子，没有本地模型要热，留着空跑一下日志就行。"""
+        print("[TTS] 标准版只用云端嗓子，不预热本地")
+
+    def _speech_done(self):
+        """一句念完了：这时候才允许收窗口。"""
+        self._speech_busy = False
+        print("[TTS] 本句念完")
+        if self._hide_wanted:
+            text, self._hide_wanted = self._hide_wanted, None
+            self._arm_auto_hide(text, tail=True)  # 念都念完了，留一小会儿就够
+
+    def _watch_speech(self):
+        """系统嗓子是 Popen，没信号可接，开个定时器盯它什么时候念完。"""
+        print("[TTS] 盯系统嗓子进程")
+        self._speech_timer.start()
+
+    def _poll_speech_proc(self):
+        """每 SPEECH_POLL_MS 问一次：进程还在不在？不在就说明这句念完了。"""
+        proc = self._speech_proc
+        if proc is None:
+            print("[TTS] 进程句柄没了，收摊")
+            self._speech_timer.stop()
+            self._speech_done()
+            return
+        if proc.poll() is None:
+            return
+        print(f"[TTS] 系统嗓子退出，code {proc.returncode}")
+        self._speech_proc = None
+        self._speech_timer.stop()
+        self._speech_done()
 
     def _speak(self, text):
         """答完念一遍。引擎和音色在高级操作里选，这里每句现读配置。"""
@@ -1737,40 +2365,102 @@ class AuroraEchoWindow(QWidget):
         print(f"[TTS] speaking {len(body)} chars via {name}")
         self._stop_speech()
         self._speech_text = body
+        self._speech_busy = True
         if name == "Edge TTS":
-            self._speech = SpeechThread(self, mod, body, mod.edge_voice(self._cfg))
-            self._speech.ready.connect(self._play_speech)
-            self._speech.failed.connect(self._speech_fallback)
-            self._speech.start()
+            print("[TTS] 走合成流水线，kind=edge")
+            self._speak_thread(mod, body, "edge", self._speech_fallback)
             return
         voice = str(self._cfg.get("tts voice") or "")
         self._speech_proc = mod.speak_system(body, voice)
+        if self._speech_proc is None:
+            self._speech_done()  # 起不来就当念完了，别把窗口一直摁着
+            return
+        self._watch_speech()
 
-    def _play_speech(self, path):
-        """Edge 合成好了：交给播放器，播完在状态回调里删文件。"""
-        print(f"[TTS] 播放音频 {path}")
+    def _speak_thread(self, mod, body, kind, on_fail):
+        """起一条合成流水线：逐句合成，好的先排队播，不等整段。"""
+        parts = mod.split(body)
+        if not parts:
+            self._speech_done()
+            return
+        print(f"[TTS] 起合成流水线 {kind}，{len(parts)} 句，失败交给 {on_fail.__name__}")
+        self._speech_synth_done = False
+        self._speech = SpeechThread(self, mod, parts, mod.edge_voice(self._cfg), kind)
+        self._speech.ready.connect(self._enqueue_speech)
+        self._speech.failed.connect(on_fail)
+        self._speech.done.connect(self._speech_all_ready)
+        self._speech.start()
+
+    def _enqueue_speech(self, path):
+        """一句合成好了就进播放队列；播放器空着就立刻开口。"""
         if not path:
             return
+        self._play_queue.append(path)
+        print(f"[TTS] 入队 {len(self._play_queue)} 句待播")
+        if self._voice_player.mediaStatus() in (
+            QMediaPlayer.MediaStatus.NoMedia,
+            QMediaPlayer.MediaStatus.EndOfMedia,
+            QMediaPlayer.MediaStatus.InvalidMedia,
+        ):
+            self._play_next()
+
+    def _speech_all_ready(self):
+        """最后一句也合成完了：播完队里剩下的就能收尾。"""
+        self._speech_synth_done = True
+        print(f"[TTS] 全部合成完，队列里还剩 {len(self._play_queue)} 句")
+        if not self._play_queue and not self._speech_file:
+            self._speech_done()
+
+    def _play_next(self):
+        """播下一句；队空了但还在合成，就安静等着，别把 busy 放了。"""
+        if not self._play_queue:
+            print("[TTS] 队列空了")
+            if self._speech_synth_done and not self._speech_file:
+                self._speech_done()
+            return
+        path = self._play_queue.pop(0)
         self._speech_file = path
+        print(f"[TTS] 播放 {path}，还剩 {len(self._play_queue)} 句")
         self._voice_player.setSource(QUrl.fromLocalFile(path))
         self._voice_player.play()
-        print("[朗读] 念一句（Edge）")
 
     def _speech_fallback(self, why):
-        """线上嗓子不响（断网、没装包）就退回系统自带，别让人以为坏了。"""
-        print("[朗读] Edge 没播成，改用系统嗓子：", why)
+        """线上嗓子不响（多半是断网）：标准版只能退回系统自带。"""
+        print("[朗读] Edge 没播成：", why)
+        self._speech_fallback_system("Edge 那条路断了")
+
+    def _speech_fallback_system(self, why=""):
+        """最后一道：Windows 系统嗓子，机械但一定在。"""
+        print("[朗读] 落到系统嗓子：", why or "上一档没成")
         mod = self._tts_module()
         if mod is None or not self._speech_text:
+            self._speech_busy = False
             return
-        self._speech_proc = mod.speak_system(
-            self._speech_text, str(self._cfg.get("tts voice") or "")
-        )
+        try:
+            self._speech_proc = mod.speak_system(
+                self._speech_text, str(self._cfg.get("tts voice") or "")
+            )
+        except Exception as exc:
+            print("[朗读] 系统嗓子也起不来：", exc)
+            self._speech_proc = None
+        if self._speech_proc is None:
+            self._speech_done()
+            return
+        self._watch_speech()
+
+    def _on_speech_error(self, *_args):
+        """播放器出错（文件坏了、设备被占）：跳过这句，接着播下一句。"""
+        print("[朗读] 播放器报错，跳过这一句")
+        self._release_speech_file()
+        self._play_next()
 
     def _on_speech_status(self, status):
         if status != QMediaPlayer.MediaStatus.EndOfMedia:
             return
+        print("[朗读] 这句念完，看还有没有下一句")
         self._voice_player.stop()
         self._release_speech_file()
+        self._play_next()
 
     def _release_speech_file(self):
         """播完把临时 mp3 删掉：播放器还捏着句柄，先松手再删。"""
@@ -1793,18 +2483,31 @@ class AuroraEchoWindow(QWidget):
     # ---------------- 答完自动收窗口 ----------------
     def _cancel_auto_hide(self):
         print("[UI] 取消自动收起")
+        self._hide_wanted = None  # 连"等念完再收"的意向一起撤掉
         if self._hide_timer.isActive():
             self._hide_timer.stop()
 
-    def _arm_auto_hide(self, text):
+    def _arm_auto_hide(self, text, tail=False):
         """按字数排一个"多久之后收起来"的表。
 
         短答案两秒多就够，长答案按每字 45ms 往上加，最多 12 秒。
+        念完之后补排的那一次（tail）只留 ANSWER_TAIL_MS，不然等于又等一整轮。
         只有打字框里有字才不排——那是在写下一句。
         鼠标停在窗口上不拦：光标常常就停在窗口中间，一拦就永远收不起来了。
         """
         print("[UI] 自动收起计时开始")
         self._hide_timer.stop()  # 重排就静默掐掉上一段，别在日志里喊"取消"
+        if self._pinned:
+            print("[UI] 窗口是快捷键钉住的，不排自动收起")
+            return
+        if self._board is not None:
+            print("[UI] 看板开着，不排自动收起")
+            return  # 大看板开着的时候，收窗口的活儿交给三个按钮
+        if self._speech_busy:
+            # 还在念：先记下来，等这一句真的念完再排表，否则念到一半窗口就没了
+            self._hide_wanted = text
+            print("[UI] 还在朗读，等念完再收窗口")
+            return
         if not self._cfg.get("auto hide after answer", True):
             print("[UI] auto hide is off in settings, stay")
             return
@@ -1818,13 +2521,21 @@ class AuroraEchoWindow(QWidget):
             print("[UI] typing in progress, hold the window")
             return
         ms = ANSWER_BASE_MS + len(text) * ANSWER_PER_CHAR_MS
-        span = int(min(ANSWER_MAX_MS, ms))
+        span = int(ANSWER_TAIL_MS if tail else min(ANSWER_MAX_MS, ms))
         self._hide_timer.start(span)
         print(f"[UI] auto hide in {span} ms")
 
     def _auto_hide(self):
         """到点了：真要收的话先淡出去。正在打下一句就再等等。"""
         print("[UI] 自动收起窗口")
+        if self._board is not None:
+            print("[UI] 看板开着，先不收")
+            return
+        if self._speech_busy:
+            # 还有半句没念完：记一笔，等念完再收，绝不把这句掐掉
+            print("[UI] still speaking, hold the window")
+            self._hide_wanted = self._answer.text()
+            return
         if self._input.text().strip():
             print("[UI] still typing, re-arm")
             self._arm_auto_hide(self._answer.text())
@@ -1845,6 +2556,208 @@ class AuroraEchoWindow(QWidget):
         if self._answer.isVisible() and not self._hide_timer.isActive():
             self._arm_auto_hide(self._answer.text())
         super().leaveEvent(event)
+
+    # ---------------- 长回答看板 ----------------
+    def _board_target_rect(self):
+        """看板要占多大：默认铺满整个工作区（真全屏）。
+
+        比例和上限都留在配置里：想把看板留小一圈，
+        把 BOARD_W_RATIO / BOARD_H_RATIO 调小，或者给 MAX 填个像素值（0 = 不限）。
+        """
+        screen = QApplication.primaryScreen()
+        area = screen.availableGeometry() if screen is not None else self.geometry()
+        width = int(area.width() * BOARD_W_RATIO)
+        height = int(area.height() * BOARD_H_RATIO)
+        if BOARD_MAX_W > 0:
+            width = min(width, BOARD_MAX_W)
+        if BOARD_MAX_H > 0:
+            height = min(height, BOARD_MAX_H)
+        box = QRect(0, 0, max(width, WINDOW_WIDTH), max(height, WINDOW_HEIGHT))
+        box.moveCenter(area.center())
+        print(f"[BOARD] 目标尺寸 {box.width()}×{box.height()}（工作区 {area.width()}×{area.height()}）")
+        return box
+
+    def _expand_board(self, text):
+        """长回答：先淡淡压到半透明，再同步放大、圆角一路推平。"""
+        print(f"[BOARD] 展开看板，{len(text)} 字")
+        self._cancel_auto_hide()
+        self._board_text = text
+        # 每次都从屏幕正中长出去：上一次可能被拖到别处，不能拿旧位置当起点
+        self._center_on_screen()
+        base = QRect(self.geometry())
+        target = self._board_target_rect()
+        self._animate_opacity(
+            self.windowOpacity(),
+            BOARD_OPACITY,
+            BOARD_FADE_MS,
+            lambda: self._board_grow(base, target),
+        )
+
+    def _board_grow(self, base, target):
+        """第二步：窗口长大。宽、高、位置共用一条时间轴。"""
+        print("[BOARD] 开始放大")
+        prev = self._board_anim
+        if prev is not None:
+            prev.stop()
+        self._board_anim_running = True
+        self._board_anim = Motion(
+            self,
+            lambda v: self._board_frame(base, target, v, CORNER, 0.0),
+            BOARD_EXPAND_MS,
+            QEasingCurve.Type.InOutQuint,  # 两头更缓，动起来像被吸过去，不是弹出来
+            self._board_open,
+            tick_ms=BOARD_TICK_MS,
+        ).start()
+
+    def _board_frame(self, base, target, v, corner_a, corner_b):
+        """一帧：宽、高、中心点都用同一个 v，两边绝对不会一个先到。
+
+        圆角也跟着同一个进度从 corner_a 推到 corner_b，
+        所以看着是"一边长大，角一边被推平"，不是先变大再改角。
+        """
+        w = int(round(base.width() + (target.width() - base.width()) * v))
+        h = int(round(base.height() + (target.height() - base.height()) * v))
+        cx = base.center().x() + (target.center().x() - base.center().x()) * v
+        cy = base.center().y() + (target.center().y() - base.center().y()) * v
+        box = QRect(0, 0, max(1, w), max(1, h))
+        box.moveCenter(QPoint(int(round(cx)), int(round(cy))))
+        self.setGeometry(box)  # 尺寸一变 Qt 自己就会重画，不用再 update 一次
+        self._corner = corner_a + (corner_b - corner_a) * v
+
+    def _board_open(self):
+        """窗口已经放到最大：小控件让位，换上大纸。"""
+        print("[BOARD] 摆上看板内容")
+        if self._board is not None:
+            return
+        self._board_anim_running = False
+        self._board_rect = self._board_target_rect()  # 之后谁敢挪窗口，就按这个矩形拉回来
+        self.setGeometry(self._board_rect)  # 落地精确对齐，抹掉最后一帧的取整误差
+        self._board_hidden = [(widget, widget.isVisible()) for widget in self._compact_widgets]
+        for widget in self._compact_widgets:
+            widget.hide()
+        self._board = AnswerBoard(
+            self, self._board_text, body_pt=self._font_pt("board pt", BOARD_BODY_PT)
+        )
+        self._board.setGeometry(self.rect())
+        self._board.done.connect(self._board_finish)
+        self._board.replay.connect(self._board_replay)
+        self._board.cancel.connect(self._board_cancel)
+        self._board.show()
+        self._board.raise_()
+        self._board.setFocus(Qt.FocusReason.OtherFocusReason)  # 让 Esc 能落到看板上
+        print("[BOARD] 放大到位，透明度回到 1.0")
+        self._animate_opacity(BOARD_OPACITY, 1.0, BOARD_SETTLE_MS)
+
+    def _board_replay(self):
+        """播放语音：把这段重新念一遍。"""
+        print("[BOARD] 重念一遍")
+        self._stop_speech()
+        self._speak(self._board_text)
+
+    def _board_finish(self):
+        """完成：停嘴、收起、回托盘。"""
+        print("[BOARD] 完成")
+        self._stop_speech()
+        self._collapse_board()
+
+    def _board_cancel(self):
+        """取消：立刻停嘴，内容也不留。"""
+        print("[BOARD] 取消")
+        self._stop_speech()
+        self._answer.setText("")
+        self._answer.hide()
+        self._collapse_board()
+
+    def _collapse_board(self):
+        """缩回原来的小窗：圆角重新长出来，然后淡出隐藏。"""
+        print("[BOARD] 收起看板")
+        box = QRect(self.geometry())
+        if self._board is not None:
+            self._board.hide()
+            self._board.deleteLater()
+            self._board = None
+        self._board_rect = None  # 看板没了，锁存的矩形也作废
+        self._cancel_auto_hide()
+        target = QRect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT)
+        target.moveCenter(self._screen_center())  # 一律回正中，不跟着旧位置走
+        prev = self._board_anim
+        if prev is not None:
+            prev.stop()
+        self._board_anim_running = True  # 收起也算在动：背景别按每帧尺寸重烘
+        self._board_anim = Motion(
+            self,
+            lambda v: self._board_frame(box, target, v, 0.0, CORNER),
+            BOARD_COLLAPSE_MS,
+            QEasingCurve.Type.InOutCubic,
+            self._board_closed,
+        ).start()
+
+    def _board_closed(self):
+        """缩完了：小控件归位，然后照常淡出隐藏。"""
+        print("[BOARD] 收回小窗")
+        self._board_anim_running = False
+        self._restore_compact()
+        self._fade_out_and_hide()
+
+    def _restore_compact(self):
+        """把刚才让位的小控件按原样摆回去。"""
+        print("[BOARD] 小控件归位")
+        for widget, was_visible in getattr(self, "_board_hidden", []):
+            if was_visible:
+                widget.show()
+        self._board_hidden = []
+
+    def _board_force_close(self):
+        """不带动画地把看板拆掉：新问题来了、或者要退出的时候用。
+
+        走正常收起那条路要 0.3 秒动画，还会顺手把窗口淡出隐藏，
+        新问题正等着窗口，不能被这一套拖住。
+        """
+        if self._board is None:
+            return
+        print("[BOARD] 强制拆掉看板")
+        self._board.hide()
+        self._board.deleteLater()
+        self._board = None
+        self._corner = float(CORNER)
+        target = QRect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT)
+        target.moveCenter(self._screen_center())  # 一律回正中，不跟着旧位置走
+        self._board_rect = None
+        self._board_anim_running = False
+        self._board_snap_lock = False
+        self.setGeometry(target)
+        self.setWindowOpacity(REST_OPACITY)
+        self._restore_compact()
+        self.update()
+
+    def _cancel_current(self):
+        """右上角那个叉：停止思考 / 停止录音 / 停止朗读，再把窗口收起来。
+
+        以前这个叉直接 close()，麦克风和正在算的那句一起断，叫回来还要重新加载。
+        现在只停当前这件事，程序留在托盘里。
+        """
+        print("[UI] 停止当前任务")
+        self._cancelled = True
+        self._stop_speech()
+        self._cancel_auto_hide()
+        self._ring.complete()
+        self._answer.hide()
+        self._set_status(self._cfg["loaded label"], COLOR_READY)
+        thread = self._ask_thread
+        if thread is not None and thread.isRunning():
+            asker = self._asker
+            cancel = getattr(asker, "cancel", None)
+            if cancel is not None:
+                try:
+                    cancel()
+                except Exception as exc:
+                    print("[AI] 停止失败：", exc)
+            else:
+                print("[AI] 这个引擎没有 cancel，只能等它自己回来")
+        if self._board is not None:
+            self._board_cancel()
+            return
+        self._fade_out_and_hide()
 
     # ---------------- 对外接缝 ----------------
     def finish_loading(self, ok=True, tray_ok=True):
@@ -1925,6 +2838,13 @@ class AuroraEchoWindow(QWidget):
         elif not self._tray_ready:
             print("[托盘] 不可用，窗口保持显示，可以直接关掉")
 
+    def hide(self):
+        """真藏起来的时候把"钉住"一起放掉：下次再叫出来，收不收重新决定。"""
+        if self._pinned:
+            print("[UI] 窗口已收起，解除钉住")
+            self._pinned = False
+        super().hide()
+
     def _fade_out_and_hide(self):
         """先淡到全透明再 hide，不然窗口是"啪"一下消失的，很突。"""
         print("[ANIM] 淡出并隐藏")
@@ -1942,6 +2862,9 @@ class AuroraEchoWindow(QWidget):
         print("[UI] 从托盘叫回来")
         self._reload_theme()
         self._cancel_auto_hide()
+        self._board_force_close()  # 上次要是没收干净，先把大窗拆掉再摆小窗
+        self._corner = float(CORNER)  # 上次要是看板没收干净，圆角在这儿复位
+        self._center_on_screen()  # 每次出现都摆回屏幕正中，不沿用上次被拖到的位置
         self._reveal_input()
         if not self._cfg["start animation"]:
             self.setWindowOpacity(REST_OPACITY)
@@ -2030,6 +2953,7 @@ class AuroraEchoWindow(QWidget):
         """走正常退出路径：淡出后退出，app.exec() 返回后 main() 会收尾并 ollama stop。"""
         self._quitting = True
         print("[APP] 开始退出：先停朗读、语音、快捷键，再收引擎")
+        self._board_force_close()  # 大看板开着也得先拆，不然退出动画对着一块大白板
         self._stop_speech()  # 别让嗓子跟着程序一起卡在那儿
         self._close_asker()
         self._stop_voice()
@@ -2044,31 +2968,55 @@ class AuroraEchoWindow(QWidget):
             app.quit()
 
     # ---------------- 绘制 ----------------
+    def _bg_pixmap(self):
+        """把背景（斜向渐变 + 左上极光）烘成一张图，逐帧只贴图。
+
+        为什么要烘：渐变每帧重算是 6ms 上下，放大动画每秒要 125 帧，
+        光背景就能把帧率拖死，看着就是"卡"。烘一次到屏幕大小，
+        之后换尺寸只是把这张图缩放贴上去（约 4ms 里的大头也省了）。
+        圆角不烘：那张图是整块矩形，贴的时候用圆角路径裁一下就行。
+        """
+        screen = QApplication.primaryScreen()
+        screen_size = screen.availableGeometry().size() if screen is not None else self.size()
+        # 动画里窗口尺寸每帧都不同，按窗口尺寸烘等于每帧重烘一遍，比原来还慢；
+        # 这时候就用整屏那张缩小贴图。动画停了才按当前尺寸烘一张准的（只烘一次，静态窗口看不出来）。
+        size = screen_size if getattr(self, "_board_anim_running", False) else self.size()
+        pix = getattr(self, "_bg_pix", None)
+        if pix is not None and pix.size() == size:
+            return pix
+        pix = QPixmap(size)
+        pix.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        body = QRectF(0, 0, size.width(), size.height())
+        fill = QLinearGradient(body.topLeft(), body.bottomRight())
+        fill.setColorAt(0.0, QColor("#0A0F1E"))
+        fill.setColorAt(0.55, QColor("#0E1526"))
+        fill.setColorAt(1.0, QColor("#121A2E"))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(fill)
+        p.drawRect(body)
+        glow = QRadialGradient(body.topLeft() + QPointF(150, 40), 340)
+        glow.setColorAt(0.0, QColor(124, 247, 208, 46))
+        glow.setColorAt(0.45, QColor(91, 209, 255, 18))
+        glow.setColorAt(1.0, QColor(91, 209, 255, 0))
+        p.setBrush(glow)
+        p.drawRect(body)
+        p.end()
+        self._bg_pix = pix
+        return pix
+
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         body = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         path = QPainterPath()
-        path.addRoundedRect(body, CORNER, CORNER)
+        path.addRoundedRect(body, self._corner, self._corner)
 
-        # 底色：深海军蓝斜向渐变
-        fill = QLinearGradient(body.topLeft(), body.bottomRight())
-        fill.setColorAt(0.0, QColor("#0A0F1E"))
-        fill.setColorAt(0.55, QColor("#0E1526"))
-        fill.setColorAt(1.0, QColor("#121A2E"))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(fill)
-        painter.drawPath(path)
-
-        # 左上角极光晕，必须裁到圆角内，否则会溢成方块
+        # 背景：一张贴图缩放上来，圆角靠裁剪，不再每帧算渐变
         painter.setClipPath(path)
-        glow = QRadialGradient(body.topLeft() + QPointF(150, 40), 340)
-        glow.setColorAt(0.0, QColor(124, 247, 208, 46))
-        glow.setColorAt(0.45, QColor(91, 209, 255, 18))
-        glow.setColorAt(1.0, QColor(91, 209, 255, 0))
-        painter.setBrush(glow)
-        painter.drawRect(body)
+        painter.drawPixmap(self.rect(), self._bg_pixmap())
         painter.setClipping(False)
 
         # 描边
@@ -2082,8 +3030,31 @@ class AuroraEchoWindow(QWidget):
         painter.end()
 
     # ---------------- 无边框拖动 / 快捷键 ----------------
+    def moveEvent(self, event):
+        """看板开着时窗口只许待在屏幕正中：谁挪了位置就立刻拽回去。
+
+        放大动画自己一帧一帧改 geometry，那时候不能拦，所以用 _board_anim_running 放过；
+        setGeometry 也会再触发一次 moveEvent，用 _board_snap_lock 掐掉递归。
+        """
+        super().moveEvent(event)
+        if self._board is None or self._board_rect is None:
+            return
+        if self._board_anim_running or self._board_snap_lock:
+            return
+        if self.geometry() != self._board_rect:
+            print("[BOARD] 看板被挪动，拉回全屏")
+            self._board_snap_lock = True
+            try:
+                self.setGeometry(self._board_rect)
+            finally:
+                self._board_snap_lock = False
+
     def mousePressEvent(self, event):
         print("[UI] 按下窗口")
+        if self._board is not None:
+            print("[UI] 看板开着，不接受拖动")
+            event.ignore()  # 全屏看板一拖就破功，直接不当拖动
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_origin = (
                 event.globalPosition().toPoint() - self.frameGeometry().topLeft()
@@ -2091,6 +3062,9 @@ class AuroraEchoWindow(QWidget):
             event.accept()
 
     def mouseMoveEvent(self, event):
+        if self._board is not None:
+            event.ignore()
+            return
         if self._drag_origin is not None and event.buttons() & Qt.MouseButton.LeftButton:
             self.move(event.globalPosition().toPoint() - self._drag_origin)
             event.accept()
@@ -2108,12 +3082,16 @@ class AuroraEchoWindow(QWidget):
         else:
             super().keyPressEvent(event)
 
-    def _center_on_screen(self):
-        print("[UI] 窗口居中")
+    def _screen_center(self):
+        """屏幕工作区的正中点；拿不到屏幕就退回窗口当下的中心。"""
         screen = QApplication.primaryScreen()
         if screen is None:
-            return
-        self.move(screen.availableGeometry().center() - self.rect().center())
+            return self.geometry().center()
+        return screen.availableGeometry().center()
+
+    def _center_on_screen(self):
+        print("[UI] 窗口居中")
+        self.move(self._screen_center() - self.rect().center())
 
 
 def unload_model():

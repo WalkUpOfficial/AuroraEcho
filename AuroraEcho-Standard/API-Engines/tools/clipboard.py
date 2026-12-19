@@ -12,6 +12,15 @@ import sys as _sys
 from pathlib import Path as _Path
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 import conf as _conf
+# ---- 以下是 config/params.json 的默认值；conf.apply 会用那里的真实内容覆盖
+# 只给静态检查和「配置丢了」兜底，改数值请改 config/params.json。
+ARGS = {'action': {'type': 'string', 'enum': ['read', 'write'], 'description': 'read 读 / write 写'}, 'text': {'type': 'string', 'description': 'write 时要放进去的文字'}}
+DESC = '读取当前剪贴板里的文字，或把一段文字放进剪贴板。'
+NAME = 'clipboard'
+PERM = 'perm clipboard'
+REQUIRED = ['action']
+TITLE = '剪贴板'
+
 _conf.apply(globals(), "tool-clipboard")
 
 CF_UNICODETEXT = 13

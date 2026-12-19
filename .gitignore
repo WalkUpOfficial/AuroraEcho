@@ -1,10 +1,14 @@
 # Python
 
-# 本地模型：原始 onnx 有 228MB，超过 GitHub 单文件 100MB 上限
-# 仓库里只放 xz 分卷（model.int8.onnx.xz.001/.002），首次运行自动解压
-assets/models/**/*.onnx
-assets/models/**/*.zip
+# 本地模型：识别用的原始 onnx 有 228MB，超过 GitHub 单文件 100MB 上限
+# 标准版只放压缩分卷（*.xz.001/.002…），首次运行时在加载界面自动解压；Pro 版全部摊开、不入库
 *.onnx
+*.zip
+# 例外：piper 那个 onnx 只有 20MB，直接入库，不走分卷
+!**/vits-piper-zh_CN-xiao_ya-medium-int8/zh_CN-xiao_ya-medium.onnx
+
+# 截屏工具的产物：用户自己的画面，绝不入库
+assets/screenshots/
 
 # 运行期临时文件
 *.tmp

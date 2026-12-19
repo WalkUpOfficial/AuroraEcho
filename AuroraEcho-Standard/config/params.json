@@ -14,9 +14,26 @@
         "ANSWER_BASE_MS": 2400,
         "ANSWER_PER_CHAR_MS": 45,
         "ANSWER_MAX_MS": 12000,
+        "ANSWER_TAIL_MS": 900,
+        "SPEECH_POLL_MS": 120,
+        "LONG_ANSWER_CHARS": 180,
+        "BOARD_OPACITY": 0.5,
+        "BOARD_FADE_MS": 180,
+        "BOARD_EXPAND_MS": 560,
+        "BOARD_COLLAPSE_MS": 320,
+        "BOARD_W_RATIO": 1.0,
+        "BOARD_H_RATIO": 1.0,
+        "BOARD_MAX_W": 0,
+        "BOARD_MAX_H": 0,
+        "BOARD_TITLE_PT": 36,
+        "BOARD_TITLE_SPACING": 12.0,
+        "BOARD_BODY_PT": 15,
+        "BOARD_BTN_H": 34,
+        "BOARD_BTN_W": 104,
         "INPUT_H": 38,
         "MODEL": "qwen3:8b",
         "WARM_PROMPT": "你好！请说中文！",
+        "SPEECH_WARM_MS": 5000,
         "COLOR_TEXT": "#E6EEFF",
         "COLOR_DIM": "#8FA0BC",
         "COLOR_READY": "#7CF7D0",
@@ -27,11 +44,31 @@
         "ORB_CORE": 0.26,
         "ORB_HALO": 1.16,
         "ORB_LEVEL_TAU": 0.16,
+        "VIDEO_WIDTH": 800,
+        "VIDEO_FPS": 24,
+        "VIDEO_FRAME_GAP_MS": 33,
+        "VIDEO_CRF": 30,
+        "VIDEO_MAX_PIXELS": 1300000,
         "GREEN_CORE": "#4AE38A",
         "PEACH_CORE": "#FFD8E3",
         "WAVE_CORE": "#96E9FF",
         "ANIM_HZ": 240,
-        "ANIM_TICK_MS": 5
+        "ANIM_TICK_MS": 5,
+        "OPACITY_TICK_MS": 10,
+        "ANSWER_PT": 10,
+        "ANSWER_PT_MIN": 8,
+        "ANSWER_PT_MAX": 28,
+        "ANSWER_PAD": 12,
+        "ANSWER_PAD_Y": 8,
+        "ANSWER_MIN_H": 46,
+        "ANSWER_MAX_H": 170,
+        "BOARD_SETTLE_MS": 220,
+        "BOARD_TICK_MS": 8,
+        "BOARD_TEXT_MAX_W": 0,
+        "BOARD_BOTTOM_MS": 36,
+        "BOARD_GAP_MS": 22,
+        "BOARD_SIDE_MS": 64,
+        "MAX_ANSWER_CHARS": 80
     },
     "Settings": {
         "CORE_R": 9.0,
@@ -144,15 +181,15 @@
         "LINE_GAP": 0.02
     },
     "tts": {
-        "DEFAULT_ENGINE": "系统自带",
+        "DEFAULT_ENGINE": "Edge TTS",
         "EDGE_VOICES": [
             [
-                "晓伊 · 少女音（最像曼波那一档）",
-                "zh-CN-XiaoyiNeural"
+                "晓晓 · 温柔亲和（默认，曼波那档）",
+                "zh-CN-XiaoxiaoNeural"
             ],
             [
-                "晓晓 · 温柔亲和",
-                "zh-CN-XiaoxiaoNeural"
+                "晓伊 · 少女音",
+                "zh-CN-XiaoyiNeural"
             ],
             [
                 "云希 · 青年男声",
@@ -166,17 +203,17 @@
     },
     "ask": {
         "POLL": 0.25,
-        "OLLAMA_TIMEOUT": 180
+        "OLLAMA_TIMEOUT": 10
     },
     "ollama": {
         "SYSTEM": "你是一个可以直接访问本机的助手。",
         "THINK_STYLE": {
             "极低": [
-                "不要思考，不要推理，直接给出答案；能一句说完就一句。",
+                "不要思考，也不要分析：读完问题直接给答案。能用一句话说清就一句话，能几个词说清就几个词。不要写「让我想想」这类过渡，不要解释你为什么这么答，也不要列长清单——除非对方明确要求步骤。",
                 false
             ],
             "低": [
-                "在心里快速过一遍就给答案，不要展开推理过程，回答尽量简短。",
+                "在脑子里快速过一遍再答，不要展开推理：先确认问题真正问的是什么，然后直接给结论，最多补一句必要的理由。不写思考过程、不做多种方案比较、不自我质疑，整段控制在三句话以内。",
                 true
             ],
             "普通": [
@@ -184,11 +221,11 @@
                 true
             ],
             "高": [
-                "先做理性分析：拆清问题、理清条件和因果，再给出结论；分析要克制，不要重复啰嗦。",
+                "开口之前先在内部想透，再条理清楚地答：\n1. 先弄清这句话真正在问什么，有哪些隐含前提或约束；\n2. 抓住关键条件和因果，剔掉与结论无关的枝节；\n3. 给出结论，再补支撑它的理由、步骤或例子；\n4. 如果存在更优解或明显风险，用一句话点出来。\n分析要克制：不复述题面、不堆砌套话，结论放前面。",
                 true
             ],
             "极高": [
-                "必须完整推理，不允许跳过思考直接回答：先拆解问题与隐含条件，再逐步推导，然后逐条校验结论是否与题面一致、有没有遗漏或自相矛盾，确认无误后按专业口径给出最终答案，必要时注明依据。",
+                "必须完整、深入地思考，宁可慢也不能跳步：\n1. 先复述你理解到的核心问题，点出隐含条件、歧义和前提；有歧义就说明你按哪种理解作答；\n2. 把问题拆成几个子问题，逐个推导，每一步都讲清依据，不许凭感觉下结论；\n3. 至少比较两条不同思路或一个反例，说明为什么选这条；\n4. 得出答案后回头自检：每个条件是否都用上，有没有算错、漏项、单位错、自相矛盾；\n5. 最终按「结论 → 关键依据 → 需要注意的前提」组织答复，过程里说过的不要重复。\n实在不确定的地方，明确说不确定、缺什么信息，不要编。",
                 true
             ],
             "情感": [
@@ -207,7 +244,9 @@
         "RESULT_LIMIT": 300
     },
     "agent-loop": {
-        "MAX_TURNS": 10
+        "MAX_TURNS": 10,
+        "IMAGE_MAX_WIDTH": 1280,
+        "IMAGE_QUALITY": 82
     },
     "claude": {
         "NAME": "Claude",
@@ -346,6 +385,33 @@
         "REQUIRED": [
             "path"
         ]
+    },
+    "tool-screen": {
+        "NAME": "get_screen",
+        "TITLE": "截屏",
+        "PERM": "perm screen",
+        "DESC": "把当前屏幕截图存成一张 PNG 文件。用户说“截个图”“看看屏幕上现在是什么”“把这一屏存下来”时用。它只负责拍下来，画面内容要由看图的模型自己看。",
+        "ARGS": {
+            "monitor": {
+                "type": "string",
+                "enum": [
+                    "all",
+                    "main"
+                ],
+                "description": "all=所有屏幕拼一张（默认）；main=只拍主屏"
+            },
+            "scale": {
+                "type": "integer",
+                "description": "缩放后的宽度上限，默认 1600；给 0 就保持原尺寸"
+            },
+            "name": {
+                "type": "string",
+                "description": "文件名前缀，可不填，默认 shot"
+            }
+        },
+        "REQUIRED": [],
+        "SHOT_DIR": "assets/screenshots",
+        "MAX_WIDTH": 1600
     },
     "tool-run-command": {
         "NAME": "run_command",

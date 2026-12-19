@@ -26,9 +26,13 @@ EXE = str(PYTHONW if PYTHONW.exists() else PYTHON)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # ---------------- 可调常量：全部来自 config/params.json 的 ask 节 ----------------
 import sys as _sys
-from pathlib import Path as _Path
 _sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # 从别处启动也能找到 conf.py
 import conf as _conf
+# ---- 以下是 config/params.json 的默认值；conf.apply 会用那里的真实内容覆盖
+# 只给静态检查和「配置丢了」兜底，改数值请改 config/params.json。
+OLLAMA_TIMEOUT = 180
+POLL = 0.25
+
 _conf.apply(globals(), "ask")
 
 
@@ -55,6 +59,7 @@ def engine_file(provider):
 def ask(text):
     """同步调用：说一句，等一段回答。调用方自己丢线程里跑。"""
     text = (text or "").strip()
+    _CANCEL.clear()  # 新的一句开始，把上一句的"停止"旗子收掉
     if not text or _STOP.is_set():
         print("[ASK] 空话或正在退出，直接返回")
         return ""
@@ -68,7 +73,11 @@ def ask(text):
         return f"（找不到 {script.name}）"
     if provider.startswith("Ollama"):
         return _ask_ollama(script, text)
-    return _ask_api(script, text, cfg)
+    answer = _ask_api(script, text, cfg)
+    if _CANCEL.is_set():
+        print("[ASK] 这一句被停止（API 线），扔掉")
+        return ""
+    return answer
 
 
 # ---------------- 本地：走 REPL ----------------
@@ -80,6 +89,24 @@ _PROC = None
 _PROC_SCRIPT = None
 _LOCK = threading.Lock()
 _STOP = threading.Event()  # 程序要退了：让正在等答案的那句立刻收手，而不是拖到超时
+_CANCEL = threading.Event()  # 用户按了"停止"：这一句作废，但引擎还留着下次用
+
+
+def cancel():
+    """打断眼下这一句：等答案的循环立刻收手，顺手把 REPL 掐掉。
+
+    和 close() 的区别：这个不立 _STOP 旗子，也不关模型，
+    下一句提问会自动重开一个 REPL——只是把这次白跑的计算扔掉。
+    """
+    print("[ASK] 收到停止请求")
+    _CANCEL.set()
+    if _LOCK.acquire(timeout=0.5):
+        try:
+            _stop_repl()  # 壳一死，等 ai_out.txt 的那个循环马上就能看到
+        finally:
+            _LOCK.release()
+    else:
+        _stop_repl()  # 拿不到锁说明正卡在写 stdin，直接掐更利索
 
 
 def _repl(script):
@@ -168,6 +195,9 @@ def _ask_ollama(script, text):
             while time.time() < deadline:
                 if _STOP.is_set():
                     return ""  # 正在退出：别让关窗口卡在等回答上
+                if _CANCEL.is_set():
+                    print("[ASK] 这一句被停止，扔掉")
+                    return ""  # 用户按了停止：这句作废，别把半截答案贴到界面上
                 time.sleep(POLL)
                 if OUT_PATH.exists() and OUT_PATH.stat().st_size > start:
                     with OUT_PATH.open("r", encoding="utf-8") as f:

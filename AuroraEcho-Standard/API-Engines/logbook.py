@@ -41,9 +41,13 @@ LOG_DIR = ROOT / "logs"
 CONFIG_PATH = ROOT / "config" / "startup" / "AuroraEcho.json"
 # ---------------- 可调常量：全部来自 config/params.json 的 logbook 节 ----------------
 import sys as _sys
-from pathlib import Path as _Path
 _sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # 从别处启动也能找到 conf.py
 import conf as _conf
+# ---- 以下是 config/params.json 的默认值；conf.apply 会用那里的真实内容覆盖
+# 只给静态检查和「配置丢了」兜底，改数值请改 config/params.json。
+KEEP_DAYS = 7
+LINE_GAP = 0.02
+
 _conf.apply(globals(), "logbook")
 
 # 日志语言：和界面语言共用一份语言包，规则在 i18n 里
@@ -259,7 +263,6 @@ def _write(out):
     每行之间停 LINE_GAP 秒——一下刷一整屏太快，字都看不清，
     停一停，滚起来像 Minecraft 那种日志流。
     """
-    global _orig_out
     text = out + "\n"
     target = _orig_out if _orig_out is not None else sys.__stdout__
     if target is not None:

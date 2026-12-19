@@ -34,6 +34,12 @@ import sys as _sys
 from pathlib import Path as _Path
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
 import conf as _conf
+# ---- 以下是 config/params.json 的默认值；conf.apply 会用那里的真实内容覆盖
+# 只给静态检查和「配置丢了」兜底，改数值请改 config/params.json。
+DEFAULT_LANGUAGE = '中文'
+DEFAULT_LOG_LANGUAGE = 'English'
+UI_LANGUAGES = ['中文', 'English']
+
 _conf.apply(globals(), "i18n")
 
 _FILES = {"中文": "zh.json", "English": "en.json"}

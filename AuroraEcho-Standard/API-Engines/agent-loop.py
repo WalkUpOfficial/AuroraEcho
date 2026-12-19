@@ -25,12 +25,50 @@ import sys as _sys
 from pathlib import Path as _Path
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
 import conf as _conf
+# ---- 以下是 config/params.json 的默认值；conf.apply 会用那里的真实内容覆盖
+# 只给静态检查和「配置丢了」兜底，改数值请改 config/params.json。
+MAX_TURNS = 10
+IMAGE_MAX_WIDTH = 1280
+IMAGE_QUALITY = 82
+
 _conf.apply(globals(), "agent-loop")
 print(f"[AI] 工具循环就绪，最多 {MAX_TURNS} 轮")
+
+VISION_OK = True  # 这家服务到底收不收图片：栽过一次就记 False，后面不再白花一轮
+
+
+def _image_part(path):
+    """把截屏压成 JPEG data URL。原图两兆上下，原样 base64 会被接口顶回来。"""
+    try:
+        import base64
+        import io as _io
+
+        from PIL import Image
+
+        img = Image.open(path).convert("RGB")
+        if img.width > IMAGE_MAX_WIDTH:
+            img = img.resize(
+                (IMAGE_MAX_WIDTH, round(img.height * IMAGE_MAX_WIDTH / img.width)),
+                Image.LANCZOS,
+            )
+        buf = _io.BytesIO()
+        img.save(buf, "JPEG", quality=IMAGE_QUALITY)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        print(f"[AI] 截屏压成 {len(b64) // 1024} KB base64")
+        return "data:image/jpeg;base64," + b64
+    except Exception as exc:
+        print(f"[ERR] 截屏压不动：{type(exc).__name__} {exc}")
+        return ""
+
+
+def _is_image_msg(msg):
+    """带图那条是我们自己插的：content 是列表，靠这个认。"""
+    return msg.get("role") == "user" and isinstance(msg.get("content"), list)
 
 
 def run(prompt, name, api_key, model, base_url, timeout=60, max_turns=MAX_TURNS):
     """问一句（中间可以调工具），拿回最终那段文字。出错把原因当回答返回。"""
+    global VISION_OK
     url = (base_url or "").rstrip("/") + "/chat/completions"
     messages = [{"role": "user", "content": prompt}]
     tools = registry.definitions()
@@ -53,8 +91,15 @@ def run(prompt, name, api_key, model, base_url, timeout=60, max_turns=MAX_TURNS)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace")[:300]
+            if e.code in (400, 413, 415, 422) and any(_is_image_msg(m) for m in messages):
+                # 这家不认图片：把图摘掉，下一轮当没这回事重问，别为一张图废掉整句话
+                print(f"[AI] {name} 不收图片（{e.code}），摘掉图重来")
+                VISION_OK = False
+                messages[:] = [m for m in messages if not _is_image_msg(m)]
+                continue
             print(f"[ERR] {name} 返回 {e.code}")
-            return f"（{name} 返回 {e.code}：{e.read().decode('utf-8', 'replace')[:300]}）"
+            return f"（{name} 返回 {e.code}：{body}）"
         except Exception as e:
             print(f"[ERR] {name} 调用失败：{e}")
             return f"（{name} 调用失败：{e}）"
@@ -97,9 +142,30 @@ def run(prompt, name, api_key, model, base_url, timeout=60, max_turns=MAX_TURNS)
                 args = {}
             result = registry.call(tool_name, args)
             print(f"[TOOL] {tool_name} 返回 {len(str(result))} 字")
+            shot = registry.take_image()  # 截屏工具会留一张，别的工具没有
+            if shot and not VISION_OK:
+                # 看不见就别装看得见：把话说明白，模型才不会编画面内容
+                result = str(result) + "\n（当前模型看不到图，别描述画面，只把文件位置告诉用户。）"
+                print("[AI] 这个服务不收图片，截屏只留在磁盘上")
             messages.append(
                 {"role": "tool", "tool_call_id": c.get("id", ""), "content": result}
             )
+            if shot and VISION_OK:
+                url = _image_part(shot)
+                if url:
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": "这是 get_screen 刚截下来的屏幕，照着画面回答，看不到就说看不到。",
+                                },
+                                {"type": "image_url", "image_url": {"url": url}},
+                            ],
+                        }
+                    )
+                    print("[AI] 截屏当图片附给模型")
 
     print(f"[WARN] {name} 连着调了 {max_turns} 轮工具还没收口，停下")
     return f"（{name} 连着调了 {max_turns} 轮工具还没给答案，先停下了）"

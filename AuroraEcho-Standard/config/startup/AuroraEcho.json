@@ -36,12 +36,13 @@
     "word limit": "2000",
     "model": "R4C3R/qwen3-8b-heretic:q4_k_m",
     "thinking level": "情感",
-    "timeout": "60",
+    "timeout": 10,
     "tools enabled": true,
     "perm read file": true,
     "perm web page": true,
     "perm web search": true,
     "perm clipboard": true,
+    "perm screen": true,
     "perm write file": false,
     "perm system": false,
     "surface control": true,
@@ -49,7 +50,7 @@
     "lock screen": true,
     "debug log": true,
     "tts engine": "Edge TTS",
-    "tts voice": "zh-CN-XiaoyiNeural",
+    "tts voice": "zh-CN-XiaoxiaoNeural",
     "hotkey": "Ctrl+Alt+Space",
     "params": {
         "WINDOW_WIDTH": "800",
@@ -78,7 +79,7 @@
     "wake chime": true,
     "wake icon": true,
     "theme": "桃花",
-    "theme video": "E:/文件/视频/12月3日.mp4",
+    "theme video": "E:/文件/视频/Desktop 2026.12.12 - 14.53.49.08.mp4",
     "language": "中文",
     "log language": "English"
 }

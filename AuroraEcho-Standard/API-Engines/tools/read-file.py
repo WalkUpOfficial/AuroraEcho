@@ -11,6 +11,15 @@ import sys as _sys
 from pathlib import Path as _Path
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 import conf as _conf
+# ---- 以下是 config/params.json 的默认值；conf.apply 会用那里的真实内容覆盖
+# 只给静态检查和「配置丢了」兜底，改数值请改 config/params.json。
+ARGS = {'path': {'type': 'string', 'description': '绝对路径，例如 C:\\Users\\name\\a.py 或 D:\\code'}}
+DESC = '读取本机文本文件的内容；传目录路径时列出里面的文件。'
+NAME = 'read_file'
+PERM = 'perm read file'
+REQUIRED = ['path']
+TITLE = '文件读取'
+
 _conf.apply(globals(), "tool-read-file")
 
 MAX_BYTES = 1024 * 1024 * 1024  # 超过 1 GB 直接不读，别把内存拉爆
